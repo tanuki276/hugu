@@ -113,10 +113,20 @@ test('uncertain core of a yes question triggers fallback; no answers do not', as
   assert.equal(second.calls.length, 1);
 });
 
-test('question still uncertain after fallback safely abstains', async () => {
-  const { env, calls } = fixture(q('yes','yes',0.51),q('yes','yes',0.51));
+test('question still below 0.35 after fallback safely abstains', async () => {
+  const { env, calls } = fixture(q('yes','yes',0.51),q('yes','yes',0.349));
   assert.deepEqual((await send(env)).data, { result: 'unknown', core: false });
   assert.equal(calls.length, 2);
+});
+
+test('question accepts the current 0.35 threshold after fallback', async () => {
+  const boundary = fixture(q('yes','yes',0.51),q('yes','yes',0.35,0.5));
+  assert.deepEqual((await send(boundary.env)).data, { result: 'yes', core: true });
+  assert.equal(boundary.calls.length, 2);
+
+  const formerlyUncertain = fixture(q('yes','yes',0.51),q('yes','yes',0.51));
+  assert.deepEqual((await send(formerlyUncertain.env)).data, { result: 'yes', core: true });
+  assert.equal(formerlyUncertain.calls.length, 2);
 });
 
 test('score uses highest probability, not an arithmetic rounding', async () => {
