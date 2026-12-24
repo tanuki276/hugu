@@ -1,6 +1,8 @@
 import { ANSWER_RESULTS, QUESTION_RESULTS, RequestError, messages } from './http.js';
 
 const THRESHOLD = 0.65;
+const ACCEPT_THRESHOLD = 0.35;
+const CORE_THRESHOLD = 0.5;
 const FLASH = '@cf/cloudflare/clef-flash';
 const FULL = '@cf/cloudflare/clef';
 const TIMEOUT_MS = 9000;
@@ -105,10 +107,10 @@ export async function judgeWithClef(env, puzzle, privateData, submission) {
   if (needsFallback(result, submission.mode)) result = await run(env, FULL, state, submission.mode);
 
   if (submission.mode === 'question') {
-    if (result.decision.max < THRESHOLD) return { result: 'unknown', core: false };
+    if (result.decision.max < ACCEPT_THRESHOLD) return { result: 'unknown', core: false };
     return {
       result: result.decision.value,
-      core: result.decision.value === 'yes' && result.core.value === 'yes' && result.core.max >= THRESHOLD
+      core: result.decision.value === 'yes' && result.core.value === 'yes' && result.core.max >= CORE_THRESHOLD
     };
   }
   if (result.level.max < THRESHOLD) throw new RequestError(422, messages.uncertain);
