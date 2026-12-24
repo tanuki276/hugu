@@ -10,6 +10,7 @@ const goodAnswer = '寝ている間に立っていた誰かの足が粉を避け
 const truth = answers.get(id).truth;
 const qKeys = ['yes','no','irrelevant','unknown'];
 const statedKeys = ['yes','no','not_stated','invalid'];
+const basisKeys = ['discovery','explicit','other'];
 const factKeys = ['supported','missing','contradicted'];
 const distribution = (keys, value, max) => Object.fromEntries(keys.map(key => [key, key === value ? max : (1-max)/(keys.length-1)]));
 const scale = ['外れ', '部分一致', 'ほぼ正解', '正解'];
@@ -21,11 +22,14 @@ const s = (probabilities) => ({
   probabilities,
   confidence: 0.5
 });
-const q = (choice, core = 'yes', max = 0.85, coreProb = 0.95, stated = 'not_stated', statedProb = 0.95) => ({
+const q = (choice, core = 'yes', max = 0.85, coreProb = 0.95, stated = 'not_stated', statedProb = 0.95,
+  basis = ['yes','no'].includes(stated) ? 'explicit' : choice === 'yes' && core === 'yes' ? 'discovery' : 'other',
+  basisProb = 0.95) => ({
   answers: {
     decision: c(choice, distribution(qKeys, choice, max)),
     core: c(core, { yes: core === 'yes' ? coreProb : 1-coreProb, no: core === 'no' ? coreProb : 1-coreProb }),
-    stated: c(stated, distribution(statedKeys, stated, statedProb))
+    stated: c(stated, distribution(statedKeys, stated, statedProb)),
+    core_basis: c(basis, distribution(basisKeys, basis, basisProb))
   }
 });
 const a = (level, complete = 'yes', max = 0.91, completeProb = 0.95, facts = ['supported','supported','supported']) => ({
@@ -96,6 +100,7 @@ test('valid question uses Clef-flash, reports yes and separate core', async () =
   assert.equal(call.questions.core.type, 'choice');
   assert.equal(call.questions.stated.type, 'choice');
   assert.deepEqual(Object.keys(call.questions.stated.criteria), statedKeys);
+  assert.deepEqual(Object.keys(call.questions.core_basis.criteria), basisKeys);
 });
 
 test('non-yes cannot become a core answer', async () => {
@@ -239,9 +244,10 @@ test('explicit problem facts override inconsistent general verdicts without core
     ['no', 'yes', '女性は朝に足跡を発見しましたか？'],
     ['yes', 'no', '女性は昼に足跡を発見しましたか？']
   ]) {
-    const { env, calls } = fixture(q(ordinary,'yes',0.95,0.95,stated));
+    const response = q(ordinary,'yes',0.95,0.95,stated);
+    const { env, calls } = fixture(response,response);
     assert.deepEqual((await send(env,'question',input)).data, { result: stated, core: false });
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, stated === 'yes' ? 2 : 1);
   }
 });
 
@@ -315,4 +321,54 @@ test('absent coverage fails closed with no private response', async () => {
   assert.equal(res.status,503);
   assert.deepEqual(Object.keys(data),['error']);
   assert.equal(calls.length,1);
+});
+
+test('a stated-yes conflict triggers one fallback and can recover a concrete core discovery', async () => {
+  const inquiry = '足が床を覆っていて、その部分だけ粉が積もらなかったのですか？';
+  const conflicting = q('yes','yes',0.95,0.95,'yes',0.95,'discovery');
+  const { env, calls } = fixture(conflicting,conflicting);
+  assert.deepEqual((await send(env,'question',inquiry)).data,{result:'yes',core:true});
+  assert.deepEqual(calls.map(call => call.bindingModel),['@cf/cloudflare/clef-flash','@cf/cloudflare/clef']);
+});
+
+test('explicit fact stays ordinary even with a mistaken positive core', async () => {
+  const response = q('yes','yes',0.95,0.95,'yes',0.95,'explicit');
+  const { env, calls } = fixture(response,response);
+  assert.deepEqual((await send(env,'question','女性は朝に足跡を発見しましたか？')).data,{result:'yes',core:false});
+  assert.equal(calls.length,2);
+});
+
+test('a stronger concrete discovery may resolve a fluctuating binary core judgment', async () => {
+  const response = q('yes','no',0.95,0.95,'not_stated',0.95,'discovery');
+  const { env, calls } = fixture(response,response);
+  assert.deepEqual((await send(env,'question','足の下は粉がなかったのですか？')).data,{result:'yes',core:true});
+  assert.equal(calls.length,2);
+});
+
+test('a broad affirmative or weak contradictory discovery cannot become core', async () => {
+  for (const response of [
+    q('yes','yes',0.95,0.95,'not_stated',0.95,'other'),
+    q('yes','no',0.95,0.95,'not_stated',0.95,'discovery',0.6),
+    q('yes','no',0.95,0.95,'yes',0.95,'discovery')
+  ]) {
+    const { env, calls } = fixture(response,response);
+    assert.deepEqual((await send(env,'question','何者かがいましたか？')).data,{result:'yes',core:false});
+    assert.equal(calls.length,2);
+  }
+});
+
+test('a normal, explicit affirmative uses one request when all judgments agree', async () => {
+  const { env, calls } = fixture(q('yes','no',0.95,0.95,'yes',0.95,'explicit'));
+  assert.deepEqual((await send(env,'question','女性は朝に足跡を発見しましたか？')).data,{result:'yes',core:false});
+  assert.equal(calls.length,1);
+});
+
+test('negative and invalid questions never become core even with a discovery signal', async () => {
+  for (const [decision,stated] of [['no','not_stated'],['yes','no'],['yes','invalid']]) {
+    const response=q(decision,'yes',0.95,0.95,stated,0.95,'discovery');
+    const { env, calls } = fixture(response);
+    const expected=stated==='invalid'?'unknown':'no';
+    assert.deepEqual((await send(env)).data,{result:expected,core:false});
+    assert.equal(calls.length,1);
+  }
 });
