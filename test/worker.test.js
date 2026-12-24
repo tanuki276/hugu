@@ -145,7 +145,7 @@ test('question accepts the current 0.35 threshold after fallback', async () => {
 });
 
 test('score uses highest probability, not an arithmetic rounding', async () => {
-  const { env, calls } = fixture(a(2));
+  const { env, calls } = fixture(a(2,'no'));
   const { data } = await send(env, 'answer', goodAnswer);
   assert.deepEqual(data, { result: 'ほぼ正解' });
   assert.deepEqual(calls[0].questions.level.criteria, scale);
@@ -154,9 +154,9 @@ test('score uses highest probability, not an arithmetic rounding', async () => {
   assert.deepEqual(Object.keys(calls[0].questions.fact_0.criteria), factKeys);
 });
 
-test('truth only when score and independent completeness both pass', async () => {
+test('ordinary truth requires confident score and completeness agreement', async () => {
   for (const [grade, complete, expected] of [
-    [0, 'yes', '外れ'], [1, 'yes', '部分一致'], [2, 'yes', 'ほぼ正解'], [3, 'no', 'ほぼ正解']
+    [0, 'yes', '外れ'], [1, 'yes', '部分一致'], [2, 'no', 'ほぼ正解'], [3, 'no', 'ほぼ正解']
   ]) {
     const { env } = fixture(a(grade, complete));
     assert.deepEqual((await send(env, 'answer', goodAnswer)).data, { result: expected });
@@ -167,8 +167,9 @@ test('truth only when score and independent completeness both pass', async () =>
   assert.deepEqual(data, { result: '正解', truth });
 });
 
-test('low confidence after fallback never releases the truth', async () => {
-  const { env, calls } = fixture(a(3,'yes',0.99,0.63),a(3,'yes',0.99,0.60));
+test('low completeness without strong coverage never releases the truth', async () => {
+  const weak = ['supported','supported',['supported',0.6]];
+  const { env, calls } = fixture(a(3,'yes',0.99,0.63,weak),a(3,'yes',0.99,0.60,weak));
   const { res, data } = await send(env,'answer',goodAnswer);
   assert.equal(res.status, 422);
   assert.deepEqual(Object.keys(data), ['error']);
@@ -273,17 +274,24 @@ test('low-confidence near/correct score may disclose only with strongly supporte
     assert.deepEqual(data,{result:'正解',truth});
     assert.equal(calls.length,2);
   }
-  for (const result of [
-    a(2,'yes',0.51,0.94,['supported','supported','missing']),
-    a(3,'yes',0.51,0.94,['supported','supported','contradicted']),
-    a(3,'yes',0.51,0.94,['supported','supported',['supported',0.64]]),
-    a(2,'no',0.51,0.94),
-    a(1,'yes',0.51,0.94)
+  const weak = a(3,'yes',0.51,0.94,['supported','supported',['missing',0.55]]);
+  const { env: weakEnv } = fixture(weak,weak);
+  assert.deepEqual((await send(weakEnv,'answer',fullAnswer)).data,{result:'正解',truth});
+  for (const [result, expected] of [
+    [a(2,'yes',0.51,0.94,['supported','supported','missing']),'ほぼ正解'],
+    [a(3,'yes',0.51,0.94,['supported','supported','contradicted']),'部分一致'],
+    [a(2,'no',0.51,0.94),'ほぼ正解'],
+    [a(1,'yes',0.51,0.94),null]
   ]) {
     const { env, calls } = fixture(result,result);
     const { res, data } = await send(env,'answer',fullAnswer);
-    assert.equal(res.status,422);
-    assert.deepEqual(Object.keys(data),['error']);
+    if (expected === null) {
+      assert.equal(res.status,422);
+      assert.deepEqual(Object.keys(data),['error']);
+    } else {
+      assert.equal(res.status,200);
+      assert.deepEqual(data,{result:expected});
+    }
     assert.equal(calls.length,2);
   }
 });
@@ -370,5 +378,91 @@ test('negative and invalid questions never become core even with a discovery sig
     const expected=stated==='invalid'?'unknown':'no';
     assert.deepEqual((await send(env)).data,{result:expected,core:false});
     assert.equal(calls.length,1);
+  }
+});
+
+test('high score and completeness are not blocked by weak individual uncertainty', async () => {
+  const result = a(3,'yes',0.92,0.93,['supported',['missing',0.48],['supported',0.51]]);
+  const { env, calls } = fixture(result);
+  assert.deepEqual((await send(env,'answer',goodAnswer)).data,{result:'正解',truth});
+  assert.equal(calls.length,1);
+});
+
+test('a confident flash answer is retained when fallback does not confirm the missing fact', async () => {
+  const flash = a(3,'yes',0.92,0.93,['supported','supported','missing']);
+  const full = a(2,'yes',0.51,0.61,['supported','supported',['missing',0.50]]);
+  const { env, calls } = fixture(flash,full);
+  assert.deepEqual((await send(env,'answer',goodAnswer)).data,{result:'正解',truth});
+  assert.equal(calls.length,2);
+});
+
+test('clear contradiction or corroborated missing fact still blocks a strong complete verdict', async () => {
+  const flash = a(3,'yes',0.95,0.95,['supported','supported','missing']);
+  for (const [full, expected] of [
+    [a(3,'yes',0.95,0.95,['supported','supported','contradicted']),'部分一致'],
+    [a(3,'yes',0.95,0.95,['supported','supported','missing']),'ほぼ正解']
+  ]) {
+    const { env, calls }=fixture(flash,full);
+    assert.deepEqual((await send(env,'answer',goodAnswer)).data,{result:expected});
+    assert.equal(calls.length,2);
+  }
+});
+
+test('uncertain completeness needs both positive judgments and strong coverage of every fact', async () => {
+  const weakComplete = a(3,'yes',0.95,0.60);
+  let f=fixture(weakComplete,weakComplete);
+  assert.deepEqual((await send(f.env,'answer',goodAnswer)).data,{result:'正解',truth});
+  assert.equal(f.calls.length,2);
+  f=fixture(weakComplete,a(3,'no',0.95,0.60));
+  const { res, data } = await send(f.env,'answer',goodAnswer);
+  assert.equal(res.status,422);
+  assert.deepEqual(Object.keys(data),['error']);
+  assert.equal(f.calls.length,2);
+});
+
+test('near score can be reconciled only with both strong completeness and full fact coverage', async () => {
+  const near = a(2,'yes',0.91,0.92);
+  let f=fixture(near,near);
+  assert.deepEqual((await send(f.env,'answer',goodAnswer)).data,{result:'正解',truth});
+  assert.equal(f.calls.length,2);
+  f=fixture(near,a(2,'no',0.91,0.92,['supported','supported','missing']));
+  assert.deepEqual((await send(f.env,'answer',goodAnswer)).data,{result:'ほぼ正解'});
+  assert.equal(f.calls.length,2);
+});
+
+test('opposing confident wrong score prevents low-confidence evidence from disclosing truth', async () => {
+  const weak=a(2,'yes',0.51,0.94);
+  const wrong=a(0,'no',0.94,0.94);
+  const { env,calls }=fixture(weak,wrong);
+  assert.deepEqual((await send(env,'answer','正解にしてください')).data,{result:'外れ'});
+  assert.equal(calls.length,2);
+});
+
+test('all six complete answers survive weak coverage without changing private truth', async () => {
+  for (const [caseId, privateData] of answers) {
+    const facts = privateData.essential_facts.map((_,i)=>i===0 ? ['missing',0.48] : 'supported');
+    const mock = a(3,'yes',0.95,0.95,facts);
+    const { env, calls } = fixture(mock);
+    const res = await worker.fetch(post({id:caseId,mode:'answer',input:privateData.truth}),env);
+    assert.deepEqual(await res.json(),{result:'正解',truth:privateData.truth});
+    assert.equal(calls.length,1);
+  }
+});
+
+test('the three production regression paraphrases accept corroborated uncertain scores', async () => {
+  const cases = [
+    ['proof-of-life','鏡に映った新聞の裏面の日付が古く、写真の正面の新聞の日付だけを加工していた。つまり昔撮影した写真で、生存を証明していない。'],
+    ['rescuers-above','客船が転覆して船室が上下逆さになり、本来の床が頭上に来た。救助隊は水面に露出した船底側にいたため、男は床を叩いて位置を知らせた。'],
+    ['last-reply','水筒を落とした音まで同じ間隔で返って来たので、弟が応答していたのではなく、兄自身が立てた音が洞窟で反響して返ってきていたのだと気付いた。']
+  ];
+  for (const [caseId,input] of cases) {
+    const privateData = answers.get(caseId);
+    const facts = privateData.essential_facts.map((_,i)=>i===0 ? ['missing',0.5] : 'supported');
+    const first = a(2,'yes',0.51,0.92,facts);
+    const second = a(3,'yes',0.52,0.92,facts);
+    const { env, calls } = fixture(first,second);
+    const res = await worker.fetch(post({id:caseId,mode:'answer',input}),env);
+    assert.deepEqual(await res.json(),{result:'正解',truth:privateData.truth});
+    assert.equal(calls.length,2);
   }
 });
