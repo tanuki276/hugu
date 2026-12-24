@@ -1,0 +1,214 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import worker from '../src/worker.js';
+import { answers } from '../src/answers.js';
+
+const base = 'https://hugu.example';
+const id = 'white-footprints';
+const question = '足の周囲に粉が積もったのですか？';
+const goodAnswer = '寝ている間に立っていた誰かの足が粉を避け、床の色がそのまま残った。';
+const truth = answers.get(id).truth;
+const qKeys = ['yes','no','irrelevant','unknown'];
+const scale = ['外れ', '部分一致', 'ほぼ正解', '正解'];
+const c = (choice, probabilities) => ({ type: 'choice', choice, probabilities, confidence: 0.5 });
+const s = (probabilities) => ({
+  type: 'score',
+  score: Object.entries(probabilities).reduce((acc,[key,value]) => acc + Number(key) * value, 0),
+  legend: Object.assign({}, scale),
+  probabilities,
+  confidence: 0.5
+});
+const q = (choice, core = 'yes', max = 0.85, coreProb = 0.95) => ({
+  answers: {
+    decision: c(choice, Object.fromEntries(qKeys.map(key => [key, key === choice ? max : (1-max)/3]))),
+    core: c(core, { yes: core === 'yes' ? coreProb : 1-coreProb, no: core === 'no' ? coreProb : 1-coreProb })
+  }
+});
+const a = (level, complete = 'yes', max = 0.91, completeProb = 0.95) => ({
+  answers: {
+    level: s(Object.fromEntries(scale.map((_, key) => [String(key), key === level ? max : (1-max)/3]))),
+    complete: c(complete, { yes: complete === 'yes' ? completeProb : 1-completeProb, no: complete === 'no' ? completeProb : 1-completeProb })
+  }
+});
+function fixture(...responses) {
+  const calls = [];
+  const limiter = { limit: async () => ({ success: true }) };
+  const env = {
+    AI: { run: async (model, request) => {
+      calls.push({ bindingModel: model, ...request });
+      const result = responses.shift();
+      if (result instanceof Error) throw result;
+      return result;
+    } },
+    JUDGE_BURST: limiter,
+    JUDGE_SUSTAINED: limiter,
+    JUDGE_SITE: limiter
+  };
+  return { env, calls };
+}
+const post = (body, headers = {}) => new Request(base+'/api/judge',
+  { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+const send = async (env, mode = 'question', input = question) => {
+  const res = await worker.fetch(post({ id, mode, input }), env);
+  return { res, data: await res.json() };
+};
+
+test('catalog exposes six untouched public problems without private data', async () => {
+  const res = await worker.fetch(new Request(base+'/api/problems'), {});
+  const payload = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(payload.problems.length, 6);
+  assert.equal(new Set(payload.problems.map(p => p.id)).size, 6);
+  for (const p of payload.problems) assert.deepEqual(Object.keys(p).sort(), ['id','problem','title']);
+  assert.doesNotMatch(JSON.stringify(payload), /essential_facts|truth/);
+  assert.match(res.headers.get('cache-control'), /public/);
+});
+
+test('API rejects unsupported methods and routes', async () => {
+  const wrong = await worker.fetch(new Request(base+'/api/judge'), {});
+  assert.equal(wrong.status, 405);
+  assert.equal(wrong.headers.get('allow'), 'POST');
+  const missing = await worker.fetch(new Request(base+'/api/not-a-route'), {});
+  assert.equal(missing.status, 404);
+});
+
+test('valid question uses Clef-flash, reports yes and separate core', async () => {
+  const { env, calls } = fixture(q('yes'));
+  const { res, data } = await send(env);
+  assert.deepEqual(data, { result: 'yes', core: true });
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.equal(calls.length, 1);
+  const [call] = calls;
+  assert.equal(call.model, 'clef-flash');
+  assert.equal(call.bindingModel, '@cf/cloudflare/clef-flash');
+  assert.deepEqual(Object.keys(call.state).sort(), ['essential_facts','player_input','problem','truth']);
+  assert.equal(call.state.player_input, question);
+  assert.equal(call.questions.decision.type, 'choice');
+  assert.deepEqual(Object.keys(call.questions.decision.criteria), qKeys);
+  assert.equal(call.questions.core.type, 'choice');
+});
+
+test('non-yes cannot become a core answer', async () => {
+  for (const item of ['no','irrelevant','unknown']) {
+    const { env } = fixture(q(item));
+    assert.deepEqual((await send(env)).data, { result: item, core: false });
+  }
+});
+
+test('exactly 0.65 stays on flash, below 0.65 uses only one fallback', async () => {
+  const first = fixture(q('yes', 'yes', 0.65));
+  assert.equal((await send(first.env)).data.result, 'yes');
+  assert.equal(first.calls.length, 1);
+  const second = fixture(q('yes','yes',0.649), q('no'));
+  assert.equal((await send(second.env)).data.result, 'no');
+  assert.deepEqual(second.calls.map(call => call.bindingModel), ['@cf/cloudflare/clef-flash','@cf/cloudflare/clef']);
+});
+
+test('uncertain core of a yes question triggers fallback; no answers do not', async () => {
+  const first = fixture(q('yes','yes',0.96,0.55), q('yes','no'));
+  assert.deepEqual((await send(first.env)).data, { result: 'yes', core: false });
+  assert.equal(first.calls.length, 2);
+  const second = fixture(q('no','yes',0.96,0.55));
+  assert.deepEqual((await send(second.env)).data, { result: 'no', core: false });
+  assert.equal(second.calls.length, 1);
+});
+
+test('question still uncertain after fallback safely abstains', async () => {
+  const { env, calls } = fixture(q('yes','yes',0.51),q('yes','yes',0.51));
+  assert.deepEqual((await send(env)).data, { result: 'unknown', core: false });
+  assert.equal(calls.length, 2);
+});
+
+test('score uses highest probability, not an arithmetic rounding', async () => {
+  const { env, calls } = fixture(a(2));
+  const { data } = await send(env, 'answer', goodAnswer);
+  assert.deepEqual(data, { result: 'ほぼ正解' });
+  assert.deepEqual(calls[0].questions.level.criteria, scale);
+  assert.equal(calls[0].questions.level.type, 'score');
+  assert.equal(calls[0].questions.complete.type, 'choice');
+});
+
+test('truth only when score and independent completeness both pass', async () => {
+  for (const [grade, complete, expected] of [
+    [0, 'yes', '外れ'], [1, 'yes', '部分一致'], [2, 'yes', 'ほぼ正解'], [3, 'no', 'ほぼ正解']
+  ]) {
+    const { env } = fixture(a(grade, complete));
+    assert.deepEqual((await send(env, 'answer', goodAnswer)).data, { result: expected });
+  }
+  const { env } = fixture(a(3));
+  const { res, data } = await send(env,'answer',goodAnswer);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(data, { result: '正解', truth });
+});
+
+test('low confidence after fallback never releases the truth', async () => {
+  const { env, calls } = fixture(a(3,'yes',0.99,0.63),a(3,'yes',0.99,0.60));
+  const { res, data } = await send(env,'answer',goodAnswer);
+  assert.equal(res.status, 422);
+  assert.deepEqual(Object.keys(data), ['error']);
+  assert.equal(calls.length, 2);
+});
+
+test('invalid AI output and failures are generic and do not cause a fallback', async () => {
+  for (const response of [
+    new Error(truth),
+    { answers: { decision: c('yes',{ yes: 2, no: -1, irrelevant: 0, unknown: 0 }) } },
+    { answers: { ...q('no').answers, decision: { ...q('no').answers.decision, choice: 'yes' } } }
+  ]) {
+    const { env, calls } = fixture(response);
+    const { res, data } = await send(env);
+    assert.equal(res.status, 503);
+    assert.deepEqual(Object.keys(data), ['error']);
+    assert.ok(!data.error.includes(truth));
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('invalid content types, request bodies, identifiers, and lengths never call AI', async () => {
+  const { env, calls } = fixture(q('yes'));
+  const requests = [
+    [new Request(base+'/api/judge',{ method:'POST',body:'ordinary text' }),415],
+    [new Request(base+'/api/judge',{ method:'POST',headers:{'content-type':'application/json'},body:'{' }),400],
+    [post({ id: 'unknown-id', mode:'question',input:question }),404],
+    [post({ id, mode:'wrong',input:question }),400],
+    [post({ id, mode:'question',input:' 　' }),400],
+    [post({ id, mode:'question',input:'あ'.repeat(201) }),413],
+    [post({ id, mode:'answer',input:'あ'.repeat(501) }),413],
+    [post({ id, mode:'question',input:'あ'.repeat(10000) }),413]
+  ];
+  for (const [req, status] of requests) assert.equal((await worker.fetch(req, env)).status, status);
+  assert.equal(calls.length, 0);
+});
+
+test('rate limit never calls AI, gives a Retry-After', async () => {
+  const { env, calls } = fixture(q('yes'));
+  env.JUDGE_BURST = { limit: async () => ({ success: false }) };
+  const { res, data } = await send(env);
+  assert.equal(res.status, 429);
+  assert.deepEqual(Object.keys(data), ['error']);
+  assert.equal(res.headers.get('retry-after'),'10');
+  assert.equal(calls.length, 0);
+});
+
+test('require correct browser origin for cross-site submissions and fail closed without bindings', async () => {
+  const { env, calls } = fixture(q('yes'));
+  const denied = await worker.fetch(post({ id, mode:'question',input:question }, { origin:'https://other.example' }),env);
+  assert.equal(denied.status,403);
+  const absent = await send({});
+  assert.equal(absent.res.status,503);
+  delete env.JUDGE_SITE;
+  assert.equal((await send(env)).res.status,503);
+  assert.equal(calls.length,0);
+});
+
+test('Cloudflare address controls standalone per-client rate limiting', async () => {
+  const { env } = fixture(q('yes'));
+  const keys = [];
+  env.JUDGE_BURST = { limit: async ({key}) => { keys.push(key); return { success: true }; } };
+  const res = await worker.fetch(post({ id, mode:'question',input:question }, {
+    'cf-connecting-ip':'198.51.100.42'
+  }), env);
+  assert.deepEqual(keys, ['198.51.100.42']);
+  assert.equal(res.status,200);
+});
+
