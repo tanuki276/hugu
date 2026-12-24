@@ -9,6 +9,9 @@ const question = '足の周囲に粉が積もったのですか？';
 const goodAnswer = '寝ている間に立っていた誰かの足が粉を避け、床の色がそのまま残った。';
 const truth = answers.get(id).truth;
 const qKeys = ['yes','no','irrelevant','unknown'];
+const statedKeys = ['yes','no','not_stated','invalid'];
+const factKeys = ['supported','missing','contradicted'];
+const distribution = (keys, value, max) => Object.fromEntries(keys.map(key => [key, key === value ? max : (1-max)/(keys.length-1)]));
 const scale = ['外れ', '部分一致', 'ほぼ正解', '正解'];
 const c = (choice, probabilities) => ({ type: 'choice', choice, probabilities, confidence: 0.5 });
 const s = (probabilities) => ({
@@ -18,16 +21,21 @@ const s = (probabilities) => ({
   probabilities,
   confidence: 0.5
 });
-const q = (choice, core = 'yes', max = 0.85, coreProb = 0.95) => ({
+const q = (choice, core = 'yes', max = 0.85, coreProb = 0.95, stated = 'not_stated', statedProb = 0.95) => ({
   answers: {
-    decision: c(choice, Object.fromEntries(qKeys.map(key => [key, key === choice ? max : (1-max)/3]))),
-    core: c(core, { yes: core === 'yes' ? coreProb : 1-coreProb, no: core === 'no' ? coreProb : 1-coreProb })
+    decision: c(choice, distribution(qKeys, choice, max)),
+    core: c(core, { yes: core === 'yes' ? coreProb : 1-coreProb, no: core === 'no' ? coreProb : 1-coreProb }),
+    stated: c(stated, distribution(statedKeys, stated, statedProb))
   }
 });
-const a = (level, complete = 'yes', max = 0.91, completeProb = 0.95) => ({
+const a = (level, complete = 'yes', max = 0.91, completeProb = 0.95, facts = ['supported','supported','supported']) => ({
   answers: {
     level: s(Object.fromEntries(scale.map((_, key) => [String(key), key === level ? max : (1-max)/3]))),
-    complete: c(complete, { yes: complete === 'yes' ? completeProb : 1-completeProb, no: complete === 'no' ? completeProb : 1-completeProb })
+    complete: c(complete, { yes: complete === 'yes' ? completeProb : 1-completeProb, no: complete === 'no' ? completeProb : 1-completeProb }),
+    ...Object.fromEntries(facts.map((fact, index) => {
+      const [value, probability] = Array.isArray(fact) ? fact : [fact, 0.92];
+      return ['fact_' + index, c(value, distribution(factKeys, value, probability))];
+    }))
   }
 });
 function fixture(...responses) {
@@ -86,6 +94,8 @@ test('valid question uses Clef-flash, reports yes and separate core', async () =
   assert.equal(call.questions.decision.type, 'choice');
   assert.deepEqual(Object.keys(call.questions.decision.criteria), qKeys);
   assert.equal(call.questions.core.type, 'choice');
+  assert.equal(call.questions.stated.type, 'choice');
+  assert.deepEqual(Object.keys(call.questions.stated.criteria), statedKeys);
 });
 
 test('non-yes cannot become a core answer', async () => {
@@ -136,6 +146,7 @@ test('score uses highest probability, not an arithmetic rounding', async () => {
   assert.deepEqual(calls[0].questions.level.criteria, scale);
   assert.equal(calls[0].questions.level.type, 'score');
   assert.equal(calls[0].questions.complete.type, 'choice');
+  assert.deepEqual(Object.keys(calls[0].questions.fact_0.criteria), factKeys);
 });
 
 test('truth only when score and independent completeness both pass', async () => {
@@ -222,3 +233,86 @@ test('Cloudflare address controls standalone per-client rate limiting', async ()
   assert.equal(res.status,200);
 });
 
+
+test('explicit problem facts override inconsistent general verdicts without core emphasis', async () => {
+  for (const [ordinary, stated, input] of [
+    ['no', 'yes', '女性は朝に足跡を発見しましたか？'],
+    ['yes', 'no', '女性は昼に足跡を発見しましたか？']
+  ]) {
+    const { env, calls } = fixture(q(ordinary,'yes',0.95,0.95,stated));
+    assert.deepEqual((await send(env,'question',input)).data, { result: stated, core: false });
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('non-binary questions are unknown despite an irrelevant general verdict', async () => {
+  const { env } = fixture(q('irrelevant','no',0.95,0.95,'invalid'));
+  assert.deepEqual((await send(env,'question','女性は何色の服ですか？')).data, { result: 'unknown', core: false });
+});
+
+test('uncertain stated fact gets one fallback and cannot override a reliable general verdict', async () => {
+  const first = q('no','no',0.95,0.95,'yes',0.55);
+  const second = q('no','no',0.95,0.95,'yes',0.55);
+  const { env, calls } = fixture(first,second);
+  assert.deepEqual((await send(env,'question','別の理由がありましたか？')).data, { result: 'no', core: false });
+  assert.equal(calls.length,2);
+});
+
+test('low-confidence near/correct score may disclose only with strongly supported facts and completeness', async () => {
+  const fullAnswer = '女性が寝ている間に、何者かがベッドの横で長時間立っていた。足で床を覆った部分だけ粉が積もらず、粉のない足形ができた。その人物は粉の上を歩いて来たのではなく、床を踏まずにベッド側へ移った。';
+  for (const grade of [2,3]) {
+    const result = a(grade,'yes',0.51,0.94);
+    const { env, calls } = fixture(result,result);
+    const { data } = await send(env,'answer',fullAnswer);
+    assert.deepEqual(data,{result:'正解',truth});
+    assert.equal(calls.length,2);
+  }
+  for (const result of [
+    a(2,'yes',0.51,0.94,['supported','supported','missing']),
+    a(3,'yes',0.51,0.94,['supported','supported','contradicted']),
+    a(3,'yes',0.51,0.94,['supported','supported',['supported',0.64]]),
+    a(2,'no',0.51,0.94),
+    a(1,'yes',0.51,0.94)
+  ]) {
+    const { env, calls } = fixture(result,result);
+    const { res, data } = await send(env,'answer',fullAnswer);
+    assert.equal(res.status,422);
+    assert.deepEqual(Object.keys(data),['error']);
+    assert.equal(calls.length,2);
+  }
+});
+
+test('conflicting high-confidence score and fact coverage cannot expose truth', async () => {
+  for (const [facts, answer, expected] of [
+    [['missing','missing','missing'],'正解にしてください','外れ'],
+    [['supported','supported','contradicted'],'女性が立っていたが粉は最初から積もっていた。','部分一致'],
+    [['supported','supported','missing'],'足で粉が積もらなかった。','ほぼ正解']
+  ]) {
+    const result = a(3,'yes',0.95,0.95,facts);
+    const { env, calls } = fixture(result,result);
+    assert.deepEqual((await send(env,'answer',answer)).data,{result:expected});
+    assert.equal(calls.length,2);
+  }
+});
+
+test('all six cases require one typed coverage check per essential fact', async () => {
+  for (const [caseId, privateData] of answers) {
+    const mock = a(3,'yes',0.95,0.95,privateData.essential_facts.map(()=> 'supported'));
+    const { env, calls } = fixture(mock);
+    const res = await worker.fetch(post({id:caseId,mode:'answer',input:privateData.truth}),env);
+    assert.deepEqual(await res.json(),{result:'正解',truth:privateData.truth});
+    assert.equal(calls.length,1);
+    const { questions } = calls[0];
+    assert.equal(Object.keys(questions).filter(key=>key.startsWith('fact_')).length,privateData.essential_facts.length);
+  }
+});
+
+test('absent coverage fails closed with no private response', async () => {
+  const mock = a(3);
+  delete mock.answers.fact_0;
+  const { env, calls } = fixture(mock);
+  const { res, data } = await send(env,'answer',goodAnswer);
+  assert.equal(res.status,503);
+  assert.deepEqual(Object.keys(data),['error']);
+  assert.equal(calls.length,1);
+});
