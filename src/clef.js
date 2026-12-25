@@ -203,6 +203,22 @@ function settleAnswer(results, privateData) {
   throw new RequestError(422,messages.uncertain);
 }
 
+// A recognized whole proposition already has a fixed verdict. Keep Clef
+// first, but use that same verdict if inference is temporarily unavailable.
+// Partial answer evidence is not a sufficient verdict during an outage.
+function fixedVerdict(mode,evidence,privateData) {
+  if (mode === 'answer') {
+    if (evidence === 'invalid-answer') return {result:'外れ'};
+    if (evidence === 'solved') return {result:'正解',truth:privateData.truth};
+    return null;
+  }
+  if (evidence === 'core' || evidence === 'known') return {result:'yes',core:evidence==='core'};
+  if (evidence === 'denied') return {result:'no',core:false};
+  if (evidence === 'irrelevant') return {result:'irrelevant',core:false};
+  if (evidence === 'unanswerable') return {result:'unknown',core:false};
+  return null;
+}
+
 export async function judgeWithClef(env, puzzle, privateData, submission) {
   if (!env.AI || typeof env.AI.run !== 'function') throw new RequestError(503, messages.unconfigured);
   const state = submission.mode === 'answer' ? {
@@ -216,17 +232,20 @@ export async function judgeWithClef(env, puzzle, privateData, submission) {
     ...(submission.prior_questions ? { prior_questions: submission.prior_questions } : {})
   };
   const evidence = narrowEvidence(puzzle.id, submission);
-  const first = await run(env, FLASH, state, submission.mode);
-  let result = first;
-  if (submission.mode === 'answer' && evidence === 'invalid-answer') return {result:'外れ'};
-  if (submission.mode === 'answer' && evidence === 'solved') return { result:'正解', truth:privateData.truth };
-  if (needsFallback(result, submission.mode, puzzle.id)) result = await run(env, FULL, state, submission.mode);
+  const fixed = fixedVerdict(submission.mode,evidence,privateData);
+  let first, result;
+  try {
+    first = await run(env, FLASH, state, submission.mode);
+    result = first;
+    if (submission.mode === 'answer' && fixed) return fixed;
+    if (needsFallback(result, submission.mode, puzzle.id)) result = await run(env, FULL, state, submission.mode);
+  } catch (err) {
+    if (fixed) return fixed;
+    throw err;
+  }
 
   if (submission.mode === 'question') {
-    if (evidence === 'core' || evidence === 'known') return { result:'yes', core: evidence === 'core' };
-    if (evidence === 'denied') return { result: 'no', core: false };
-    if (evidence === 'irrelevant') return { result: 'irrelevant', core: false };
-    if (evidence === 'unanswerable') return { result: 'unknown', core: false };
+    if (fixed) return fixed;
     if (result.reference && !isStrong(result.reference, 'resolved')) return { result: 'unknown', core: false };
     if (result.stated.max >= THRESHOLD) {
       if (result.stated.value === 'invalid') return { result: 'unknown', core: false };
