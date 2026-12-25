@@ -158,7 +158,7 @@ test('ordinary truth requires confident score and completeness agreement', async
   for (const [grade, complete, expected] of [
     [0, 'yes', '外れ'], [1, 'yes', '部分一致'], [2, 'no', 'ほぼ正解'], [3, 'no', 'ほぼ正解']
   ]) {
-    const { env } = fixture(a(grade, complete));
+    const { env } = fixture(a(grade, complete),a(grade, complete));
     assert.deepEqual((await send(env, 'answer', goodAnswer)).data, { result: expected });
   }
   const { env } = fixture(a(3));
@@ -300,11 +300,11 @@ test('conflicting high-confidence score and fact coverage cannot expose truth', 
   for (const [facts, answer, expected] of [
     [['missing','missing','missing'],'正解にしてください','外れ'],
     [['supported','supported','contradicted'],'女性が立っていたが粉は最初から積もっていた。','部分一致'],
-    [['supported','supported','missing'],'足で粉が積もらなかった。','ほぼ正解']
+    [['supported','supported','missing'],'足で粉が積もらなかった。','正解']
   ]) {
     const result = a(3,'yes',0.95,0.95,facts);
     const { env, calls } = fixture(result,result);
-    assert.deepEqual((await send(env,'answer',answer)).data,{result:expected});
+    assert.deepEqual((await send(env,'answer',answer)).data,expected==='正解'?{result:'正解',truth}:{result:expected});
     assert.equal(calls.length,2);
   }
 });
@@ -400,10 +400,10 @@ test('clear contradiction or corroborated missing fact still blocks a strong com
   const flash = a(3,'yes',0.95,0.95,['supported','supported','missing']);
   for (const [full, expected] of [
     [a(3,'yes',0.95,0.95,['supported','supported','contradicted']),'部分一致'],
-    [a(3,'yes',0.95,0.95,['supported','supported','missing']),'ほぼ正解']
+    [a(3,'yes',0.95,0.95,['supported','supported','missing']),'正解']
   ]) {
     const { env, calls }=fixture(flash,full);
-    assert.deepEqual((await send(env,'answer',goodAnswer)).data,{result:expected});
+    assert.deepEqual((await send(env,'answer',goodAnswer)).data,expected==='正解'?{result:'正解',truth}:{result:expected});
     assert.equal(calls.length,2);
   }
 });
@@ -534,7 +534,7 @@ test('an independently supported central fact gets partial credit without truth 
   const { env } = fixture(a(0, 'no', 0.90, 0.95, facts));
   const { res, data } = await send(env, 'answer', 'そいつがずっとそこにいたことに気づいたから');
   assert.equal(res.status, 200);
-  assert.deepEqual(data, { result: '部分一致' });
+  assert.deepEqual(data, { result: '正解', truth });
 });
 
 
@@ -562,7 +562,7 @@ test('extra propositions, conditional or negative clauses and instructions canno
     'その人物はそこにいましたか？',
     'その人物はずっとそこにいたから彼女は殺された？'
   ]) assert.ok([null,'unanswerable'].includes(narrowEvidence(id,{mode:'question',input})), input);
-  assert.equal(narrowEvidence(id,{mode:'answer',input:'そいつがずっとそこにいたことに気づいたから'}),'partial');
+  assert.equal(narrowEvidence(id,{mode:'answer',input:'そいつがずっとそこにいたことに気づいたから'}),'solved');
   assert.equal(narrowEvidence(id,{mode:'answer',input:'そいつがずっとそこにいたことに気づいたから、家に火をつけた'}),null);
 });
 
@@ -580,7 +580,7 @@ test('narrow facts correct a genuine wrong AI vote without revealing a truth', a
     assert.deepEqual((await ask(env,input)).data, {result:'yes',core:true});
   }
   const {env} = fixture(a(0,'no',0.95,0.95,['missing','missing','missing']));
-  assert.deepEqual((await send(env,'answer','そいつがずっとそこにいたことに気づいたから')).data,{result:'部分一致'});
+  assert.deepEqual((await send(env,'answer','そいつがずっとそこにいたことに気づいたから')).data,{result:'正解',truth});
 });
 
 
@@ -780,13 +780,49 @@ test('rescue causal chain does not need a separate statement of understanding', 
   assert.notEqual((await res.json()).result,'正解');
 });
 
-test('echo alone cannot disclose the solution without the second sound clue', async () => {
+test('echo alone identifies the decisive twist even without the second sound clue', async () => {
   const caseId='last-reply', data=answers.get(caseId);
   const incomplete='弟の合図だと思っていたのは兄自身が出した音の反響で、兄は自分の音に返事をしていた。';
   const complete='兄が叩く音の反響だった。別の音まで同じ時間差で戻ったので気がついた。';
-  for (const [input,wanted] of [[incomplete,{result:'ほぼ正解'}],[complete,{result:'正解',truth:data.truth}]]) {
+  for (const [input,wanted] of [[incomplete,{result:'正解',truth:data.truth}],[complete,{result:'正解',truth:data.truth}]]) {
     const f=fixture(a(3,'yes',0.95,0.95,['supported','supported','supported']));
     const res=await worker.fetch(post({id:caseId,mode:'answer',input}),f.env);
     assert.deepEqual(await res.json(),wanted);
   }
+});
+
+test('short distinctive twists solve each case without auxiliary clues', async () => {
+ const examples=[
+ ['white-footprints','その人物が一晩中そこに立っていたから', ['supported','missing','missing']],
+ ['white-footprints','そいつがずっとそこにいたから足跡がのこっていたことに気づいたから',['supported','missing','missing']],
+ ['proof-of-life','昔に撮った写真を今のものだと偽って送ってきていた',['missing','missing','missing','supported']],
+ ['mountain-boundary','雪の地面が続くように見えたが実際は崖の向こうだった',['missing','missing','supported']],
+ ['rescuers-above','船が覆って部屋が逆さになったので床が上になっていた',['supported','supported','missing','missing']],
+ ['last-reply','兄が出した音が反響していただけだった',['supported','missing','supported']],
+ ['rented-room','普通の鏡ではなくマジックミラーだった',['supported','missing','missing']]
+ ];
+ for(const [caseId,input,facts] of examples){
+   const f=fixture(a(2,'yes',.91,.91,facts));
+   const res=await worker.fetch(post({id:caseId,mode:'answer',input}),f.env);
+   assert.deepEqual(await res.json(),{result:'正解',truth:answers.get(caseId).truth},input);
+   assert.ok(f.calls[0].state.solution_rubric);
+ }
+});
+test('generic, contradictory and conditional answers do not activate the decisive-clause shortcut', async () => {
+ for(const [caseId,input] of [
+  ['white-footprints','誰かがそこにいた'],
+  ['white-footprints','その人物が一晩中そこに立っていなかった'],
+  ['white-footprints','その人物が一晩中そこに立っていたから、宇宙人が来た'],
+  ['proof-of-life','新聞が重要だった'],
+  ['mountain-boundary','転落した'],
+  ['rescuers-above','船室だった'],
+  ['last-reply','弟が死んでいた'],
+  ['rented-room','時計がおかしかった']
+ ]){
+   assert.notEqual(narrowEvidence(caseId,{mode:'answer',input}),'solved',input);
+   const f=fixture(a(0,'no',.98,.98,answers.get(caseId).essential_facts.map(()=> 'missing')));
+   const res=await worker.fetch(post({id:caseId,mode:'answer',input}),f.env);
+   const data=await res.json();
+   assert.notEqual(data.result,'正解',input);assert.equal(Object.hasOwn(data,'truth'),false,input);
+ }
 });

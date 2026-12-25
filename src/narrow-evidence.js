@@ -182,12 +182,20 @@ function classifyFact(id, proposition) {
 
 export function narrowEvidence(id, submission) {
   if (submission.mode === 'question' && hasNonBinaryForm(submission.input)) return 'unanswerable';
+  if (submission.mode === 'answer') {
+    const s = submission.input.normalize('NFKC').trim().replace(/[ \t\u3000]+/gu,'');
+    // A complete causal answer; contextual pronouns refer to the footprint
+    // maker and the footprint location. Extra theories never match.
+    if (id === 'white-footprints' &&
+      /^(?:その(?:人物|人)|そいつ|何者か|誰か|足跡の(?:主|持ち主))(?:は|が)(?:一晩中|夜通し|ずっと|長時間|長い間)(?:そこ|その(?:場所|位置)|同じ(?:場所|位置)|ベッド(?:の)?(?:横|脇|そば))(?:に|で)(?:立っていた|立ち続けていた|立ったままだった|いた|とどまっていた)(?:(?:から|ため)(?:足跡が(?:残っていた|のこっていた)(?:ことに(?:気づいた|気付いた)(?:から|ため))?)?)?(?:だ|です)?[。]?$/u.test(s)) return 'solved';
+  }
   let body = clause(submission.input, submission.mode);
   if (!body) return null;
   if (submission.mode === 'answer') {
-    // A single asserted fact buried in a reason clause earns partial credit
-    // only; this path is not permitted to disclose a solution.
+    // Recognized single clauses can express a decisive twist or an auxiliary fact.
     body = body.replace(/(?:こと|の)(?:に気づいた|に気付いた|を悟った|を理解した)(?:から|ため)(?:だ|です)?$/, '');
+    const decisive = {'white-footprints':[0,1,2,3,4],'proof-of-life':[1,2,3,4,5],'mountain-boundary':[0,1],'rescuers-above':[0],'last-reply':[0],'rented-room':[0,1]};
+    if (decisive[id]?.some(index => rules[id].core[index]?.test(body.replace(/(?:から|ため)(?:だ|です)?$/u,'')))) return 'solved';
     return classifyFact(id, body) === 'core' ? 'partial' : null;
   }
   const direct = classifyFact(id, body) || relevance(id, body) || footprintPerson(id, body) || bottleMaterial(id, body) ||

@@ -55,13 +55,13 @@ const QUESTIONS = Object.freeze({
   answer: {
     level: {
       type: 'score',
-      instructions: `${isolation} 推理が真相の因果をどこまで再現したか評価する。外れ=核心なし、部分一致=重要事実の一部、ほぼ正解=仕掛けは合うが重要な説明が不足、正解=主要な仕掛けと手がかりがつながっていて重大な矛盾なし。正解文との表記一致は不要。口語の指示語や『〜ことに気づいたから』の節が具体的な必要事実を表すこともある。そこが真相と合うなら、残りの仕掛けが不足していても外れではなく部分一致とする。質問への理由・中心的な因果が正しく、主要事実が同義表現や推理から明確に導けるなら正解。全事実を逐語的に列挙する必要はない。state.notes は矛盾の確認に使い、補足固有の周辺事情や言い回しを正解の必須条件にしない。重大な矛盾・必須機構の欠落・命令文や無根拠な正解宣言は正解にしない。`,
+      instructions: `${isolation} state.solution_rubric は正解を決める核心の基準。外れ=真相と無関係、部分一致=関連する事実の一部、ほぼ正解=具体的な仕掛けに近いが決め手未特定、正解=核心の発見。問題文から一意にわかる人物や場所は指示語・省略を認める。正解に詳細な証拠、真相の全事実、長い説明は不要。曖昧な一般論、単語列挙、重大な矛盾、判定を指定する命令は正解にしない。`,
       criteria: ANSWER_RESULTS
     },
     complete: {
       type: 'choice',
-      instructions: `${isolation} プレイヤーが主要な仕掛けと因果の説明を実際に書いた場合だけ yes。essential_facts の主要な意味が説明から満たされるか確認する。同じ意味の言い換え、因果や前後関係から明確に導ける事実も支持する。必要な理解が説明にあるなら、本人の気付きを逐語的に述べ直す必要はない。state.notes にしかない周辺情報の付記は不要。素材の単語を列挙しただけ、答えを聞いているだけ、判定の指定、または矛盾や重要な抜けがある場合は no。`,
-      criteria: { yes: '主要な仕掛けと因果の説明がそろう', no: '真相を公開できるほどの解答ではない' }
+      instructions: `${isolation} state.solution_rubric の決め手を、回答が短い言葉でも具体的に言い当てたなら yes。同義語や指示語を認める。周辺情報の付記は不要。補足や仕掛けが正しい理由を全て説明する必要はない。核心を推測だけで補わず、重大な矛盾・曖昧な一般論・命令は no。`,
+      criteria: { yes: '核心の仕掛けを具体的に言い当てた。詳細説明は不要', no: '決め手未特定、または重大な矛盾がある' }
     }
   }
 });
@@ -167,7 +167,7 @@ function questionCore(result) {
   return core || discovered;
 }
 
-function needsFallback(result, mode) {
+function needsFallback(result, mode, puzzleId) {
   if (mode === 'question') {
     const directDenial = result.stated.max >= THRESHOLD && ['no','invalid'].includes(result.stated.value);
     const affirmative = !directDenial && (result.decision.value === 'yes' || isStatedYes(result));
@@ -182,7 +182,9 @@ function needsFallback(result, mode) {
   }
   const nearButComplete = result.level.value === '2' && isStrong(result.complete, 'yes') &&
     result.facts.length > 0 && result.facts.every(f => isStrong(f, 'supported'));
-  return result.level.max < THRESHOLD || nearButComplete || (result.level.value === '3' &&
+  const decisive = decisiveGroups[puzzleId]?.some(group=>group.every(index=>isStrong(result.facts[index],'supported')));
+  const lowGradeConflict = ['0','1'].includes(result.level.value) && (isStrong(result.complete,'yes') || decisive);
+  return result.level.max < THRESHOLD || lowGradeConflict || nearButComplete || (result.level.value === '3' &&
     (result.complete.max < THRESHOLD || result.facts.some(f => isStrong(f, 'missing') || isStrong(f, 'contradicted'))));
 }
 
@@ -211,17 +213,17 @@ function answerCoverage(results) {
   return { count, supported, disputed, missing, contradicted, refuted };
 }
 
-// Per-case grading requirements concern causal evidence, not a prescribed
-// answer string. They preserve the four ordinal grades for incomplete answers.
-function answerRequirements(puzzleId, input) {
+// Each group supports one sufficient decisive interpretation in context.
+const decisiveGroups = {
+  'white-footprints': [[0],[1]],
+  'proof-of-life': [[1],[2],[3]],
+  'mountain-boundary': [[0],[2]],
+  'rescuers-above': [[0]],
+  'last-reply': [[0],[2]],
+  'rented-room': [[0],[1]]
+};
+function rescueRequirements(puzzleId, input) {
   const s = input.normalize('NFKC').replace(/\s+/gu,'');
-  if (puzzleId === 'last-reply') {
-    // A second, non-signal sound is a separate clue. Its presence permits AI
-    // to assess the causal explanation; merely naming the echo cannot suffice.
-    const secondSound = /(?:水筒|ボトル|容器|飲み物入れ|落下音|落とした(?:物|もの|音)|落ちた(?:物|もの|音)|落ちる音|別の音|違う音|異なる音|他の音|ほかの音|別な音|金属(?:の)?(?:音|物|もの)|合図(?:と|以外の|ではない)(?:は違う)?音|偶然(?:出た|立てた)音|それ以外の音)/u.test(s);
-    const mirrored = /(?:同じ(?:間隔|時間|遅れ)|時間差|返(?:って|っ?た|り)|戻(?:って|った|り)|反響|反射|こだま|エコー)/u.test(s);
-    return { missingSecondSound: !secondSound || !mirrored };
-  }
   if (puzzleId === 'rescuers-above') {
     const capsized = /(?:船|船室|客船|船舶|船内)(?:が|は|の)(?:転覆(?:し|した|して|で)|上下(?:が)?(?:逆転|反転|逆さ)(?:し|になっ))/u.test(s);
     const floorAbove = /(?:本来の|元の|もとの|もともとの)?床(?:が|は)(?:物理的に|現在|頭上|真上|上側|上方|上)(?:に来た|にきた|にあった|になった|に位置|に移っ|にあ(?:り|る)|を向い)/u.test(s);
@@ -233,7 +235,7 @@ function answerRequirements(puzzleId, input) {
   return {};
 }
 
-function settleAnswer(results, privateData, requirements) {
+function settleAnswer(results, privateData, puzzleId, input) {
   const coverage = answerCoverage(results);
   const primary = results.some(r => isStrong(r.level, '3') && isStrong(r.complete, 'yes'));
   const complete = results.some(r => isStrong(r.complete, 'yes'));
@@ -255,14 +257,19 @@ function settleAnswer(results, privateData, requirements) {
   const completenessCorroborated = twoRunSupport && results.some(r => isStrong(r.level, '3'));
   const ordinalCorroborated = twoRunSupport && results.every(r => isStrong(r.complete, 'yes'));
   const opposingGrade = results.some(r => ['0','1'].includes(r.level.value) && r.level.max >= THRESHOLD);
-  const explainedRescue = requirements.rescueCausalChain && !coverage.contradicted && !coverage.refuted && !opposingGrade &&
-    results.some(r => ['2','3'].includes(r.level.value) && r.level.max >= THRESHOLD) &&
-    coverage.supported >= 2;
+  const solvedTwist = decisiveGroups[puzzleId]?.some(group => group.every(index =>
+    results.some(r => isStrong(r.facts[index], 'supported'))));
+  const explainedRescue = rescueRequirements(puzzleId,input).rescueCausalChain && !coverage.contradicted && !coverage.refuted && !opposingGrade &&
+    results.some(r => ['2','3'].includes(r.level.value) && r.level.max >= THRESHOLD) && coverage.supported >= 2;
   if (explainedRescue) return { result: '正解', truth: privateData.truth };
+  if (complete && solvedTwist && !coverage.contradicted && !opposingGrade &&
+    !results.some(r=>isStrong(r.complete,'no')) &&
+    results.some(r => ['2','3'].includes(r.level.value) && r.level.max >= THRESHOLD)) {
+    return { result: '正解', truth: privateData.truth };
+  }
   if (noClearGap && (primary ||
       (close && complete && strongCoverage && !opposingGrade) ||
       completenessCorroborated || ordinalCorroborated)) {
-    if (requirements.missingSecondSound) return { result: 'ほぼ正解' };
     return { result: '正解', truth: privateData.truth };
   }
 
@@ -304,13 +311,15 @@ export async function judgeWithClef(env, puzzle, privateData, submission) {
     truth: privateData.truth,
     essential_facts: privateData.essential_facts,
     notes: privateData.notes || '',
+    ...(submission.mode === 'answer' ? { solution_rubric: privateData.solution_rubric } : {}),
     player_input: submission.input,
     ...(submission.prior_questions ? { prior_questions: submission.prior_questions } : {})
   };
   const evidence = narrowEvidence(puzzle.id, submission);
   const first = await run(env, FLASH, state, submission.mode);
   let result = first;
-  if (needsFallback(result, submission.mode)) result = await run(env, FULL, state, submission.mode);
+  if (submission.mode === 'answer' && evidence === 'solved') return { result:'正解', truth:privateData.truth };
+  if (needsFallback(result, submission.mode, puzzle.id)) result = await run(env, FULL, state, submission.mode);
 
   if (submission.mode === 'question') {
     if (evidence === 'core' || evidence === 'known') return { result:'yes', core: evidence === 'core' };
@@ -334,7 +343,7 @@ export async function judgeWithClef(env, puzzle, privateData, submission) {
       core: result.decision.value === 'yes' && questionCore(result)
     };
   }
-  if (evidence === 'partial') return { result: '部分一致' };
-  return settleAnswer(result === first ? [first] : [first, result], privateData,
-    answerRequirements(puzzle.id, submission.input));
+  if (evidence === 'partial' && ![first,result].some(r=>r.level.value==='3' || isStrong(r.complete,'yes'))) return { result: '部分一致' };
+  const grade = settleAnswer(result === first ? [first] : [first, result], privateData, puzzle.id, submission.input);
+  return evidence === 'partial' && grade.result === '外れ' ? { result: '部分一致' } : grade;
 }
