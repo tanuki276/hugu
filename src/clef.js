@@ -276,6 +276,7 @@ export async function judgeWithClef(env, puzzle, privateData, submission) {
     problem: puzzle.problem,
     truth: privateData.truth,
     essential_facts: privateData.essential_facts,
+    notes: privateData.notes || '',
     player_input: submission.input,
     ...(submission.prior_questions ? { prior_questions: submission.prior_questions } : {})
   };
