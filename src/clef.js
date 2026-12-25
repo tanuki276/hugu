@@ -1,4 +1,5 @@
 import { narrowEvidence } from './narrow-evidence.js';
+import { hasGroqKey, judgeWithGroq } from './groq.js';
 import { ANSWER_RESULTS, QUESTION_RESULTS, RequestError, messages } from './http.js';
 
 const THRESHOLD = 0.65;
@@ -233,9 +234,17 @@ export async function judgeWithClef(env, puzzle, privateData, submission) {
     player_input: submission.input,
     ...(submission.prior_questions ? { prior_questions: submission.prior_questions } : {})
   };
-  const first = await run(env, FLASH, state, submission.mode);
-  let result = first;
-  if (needsFallback(result, submission.mode, puzzle.id)) result = await run(env, FULL, state, submission.mode);
+  let first,result;
+  try {
+    first = await run(env, FLASH, state, submission.mode);
+    result = first;
+    if (needsFallback(result, submission.mode, puzzle.id)) result = await run(env, FULL, state, submission.mode);
+  } catch (error) {
+    // Optional independent provider only after an inference failure. Never
+    // retry Groq or send data to it when the owner has not configured a key.
+    if (!hasGroqKey(env)) throw error;
+    return judgeWithGroq(env,puzzle,privateData,submission);
+  }
 
   if (submission.mode === 'question') {
     if (result.reference && !isStrong(result.reference, 'resolved')) return { result: 'unknown', core: false };
