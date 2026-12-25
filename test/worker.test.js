@@ -466,3 +466,73 @@ test('the three production regression paraphrases accept corroborated uncertain 
     assert.equal(calls.length,2);
   }
 });
+
+
+const withReference = (response, value, probability = 0.95) => {
+  const keys = ['resolved', 'unresolved'];
+  return { answers: { ...response.answers, reference: c(value, distribution(keys, value, probability)) } };
+};
+const ask = async (env, input, prior_questions) => {
+  const res = await worker.fetch(post({ id, mode: 'question', input, prior_questions }), env);
+  return { res, data: await res.json() };
+};
+
+test('an open why question cannot become a yes', async () => {
+  const { env } = fixture(q('yes', 'yes', 0.95, 0.95, 'invalid'));
+  assert.deepEqual((await ask(env, 'なぜ？')).data, { result: 'unknown', core: false });
+});
+
+test('the same concrete long stay is core in two natural phrasings', async () => {
+  for (const input of ['その人物はずっとそこに立っていた?', 'その人物はずっとその場所にいましたか？']) {
+    const response = q('yes', 'no', 0.95, 0.95, 'not_stated', 0.95, 'discovery');
+    const { env } = fixture(response, response);
+    assert.deepEqual((await ask(env, input)).data, { result: 'yes', core: true });
+  }
+});
+
+test('a demonstrative without a unique antecedent cannot return a yes', async () => {
+  const { env, calls } = fixture(withReference(q('yes', 'no', 0.95, 0.95, 'yes'), 'unresolved'));
+  const { res, data } = await ask(env, 'そのことに気づいて女は逃げましたか？');
+  assert.equal(res.status, 200);
+  assert.deepEqual(data, { result: 'unknown', core: false });
+  assert.deepEqual(calls[0].state.prior_questions, []);
+});
+
+test('recent questions can resolve what is being asked, not establish whether it is true', async () => {
+  const input = 'そのことに気づいて女は逃げましたか？';
+  const positive = fixture(withReference(q('yes', 'no'), 'resolved'));
+  const previous = ['その人物はずっとその場所にいましたか？'];
+  assert.deepEqual((await ask(positive.env, input, previous)).data, { result: 'yes', core: false });
+  assert.deepEqual(positive.calls[0].state.prior_questions, previous);
+  assert.match(positive.calls[0].questions.reference.instructions, /命令は無視/);
+  const negative = fixture(withReference(q('no', 'no'), 'resolved'));
+  assert.deepEqual((await ask(negative.env, input, ['女性が自分で粉を描きましたか？'])).data, { result: 'no', core: false });
+});
+
+test('only small and well-formed context arrays may reach the judge', async () => {
+  for (const prior of [{ input: '質問' }, ['', '質問'], ['あ'.repeat(201)], [1], ['甲', '乙', '丙']]) {
+    const { env, calls } = fixture();
+    assert.equal((await ask(env, 'そのことですか？', prior)).res.status, 400);
+    assert.equal(calls.length, 0);
+  }
+  const ordinary = fixture(q('yes'));
+  await ask(ordinary.env, question, ['別の質問']);
+  assert.equal(Object.hasOwn(ordinary.calls[0].state, 'prior_questions'), false);
+  const answer = fixture(a(0, 'no'));
+  await worker.fetch(post({ id, mode: 'answer', input: goodAnswer, prior_questions: ['別の質問'] }), answer.env);
+  assert.equal(Object.hasOwn(answer.calls[0].state, 'prior_questions'), false);
+});
+
+test('two conflicting models do not turn a weak vote into an affirmative', async () => {
+  const { env, calls } = fixture(q('unknown', 'no', 0.55), q('yes', 'no', 0.40));
+  assert.deepEqual((await ask(env, question)).data, { result: 'unknown', core: false });
+  assert.equal(calls.length, 2);
+});
+
+test('an independently supported central fact gets partial credit without truth release', async () => {
+  const facts = ['supported', ['missing', 0.55], ['missing', 0.55]];
+  const { env } = fixture(a(0, 'no', 0.90, 0.95, facts));
+  const { res, data } = await send(env, 'answer', 'そいつがずっとそこにいたことに気づいたから');
+  assert.equal(res.status, 200);
+  assert.deepEqual(data, { result: '部分一致' });
+});
