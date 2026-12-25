@@ -93,7 +93,7 @@ test('valid question uses Clef-flash, reports yes and separate core', async () =
   const [call] = calls;
   assert.equal(call.model, 'clef-flash');
   assert.equal(call.bindingModel, '@cf/cloudflare/clef-flash');
-  assert.deepEqual(Object.keys(call.state).sort(), ['essential_facts','player_input','problem','truth']);
+  assert.deepEqual(Object.keys(call.state).sort(), ['essential_facts','notes','player_input','problem','truth']);
   assert.equal(call.state.player_input, question);
   assert.equal(call.questions.decision.type, 'choice');
   assert.deepEqual(Object.keys(call.questions.decision.criteria), qKeys);
