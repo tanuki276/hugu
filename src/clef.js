@@ -1,3 +1,4 @@
+import { narrowEvidence } from './narrow-evidence.js';
 import { ANSWER_RESULTS, QUESTION_RESULTS, RequestError, messages } from './http.js';
 
 const THRESHOLD = 0.65;
@@ -278,11 +279,13 @@ export async function judgeWithClef(env, puzzle, privateData, submission) {
     player_input: submission.input,
     ...(submission.prior_questions ? { prior_questions: submission.prior_questions } : {})
   };
+  const evidence = narrowEvidence(puzzle.id, submission);
   const first = await run(env, FLASH, state, submission.mode);
   let result = first;
   if (needsFallback(result, submission.mode)) result = await run(env, FULL, state, submission.mode);
 
   if (submission.mode === 'question') {
+    if (evidence === 'core' || evidence === 'known') return { result:'yes', core: evidence === 'core' };
     if (result.reference && !isStrong(result.reference, 'resolved')) return { result: 'unknown', core: false };
     if (result.stated.max >= THRESHOLD) {
       if (result.stated.value === 'invalid') return { result: 'unknown', core: false };
@@ -300,5 +303,6 @@ export async function judgeWithClef(env, puzzle, privateData, submission) {
       core: result.decision.value === 'yes' && questionCore(result)
     };
   }
+  if (evidence === 'partial') return { result: '部分一致' };
   return settleAnswer(result === first ? [first] : [first, result], privateData);
 }
