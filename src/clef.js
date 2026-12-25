@@ -211,7 +211,29 @@ function answerCoverage(results) {
   return { count, supported, disputed, missing, contradicted, refuted };
 }
 
-function settleAnswer(results, privateData) {
+// Per-case grading requirements concern causal evidence, not a prescribed
+// answer string. They preserve the four ordinal grades for incomplete answers.
+function answerRequirements(puzzleId, input) {
+  const s = input.normalize('NFKC').replace(/\s+/gu,'');
+  if (puzzleId === 'last-reply') {
+    // A second, non-signal sound is a separate clue. Its presence permits AI
+    // to assess the causal explanation; merely naming the echo cannot suffice.
+    const secondSound = /(?:水筒|ボトル|容器|飲み物入れ|落下音|落とした(?:物|もの|音)|落ちた(?:物|もの|音)|落ちる音|別の音|違う音|異なる音|他の音|ほかの音|別な音|金属(?:の)?(?:音|物|もの)|合図(?:と|以外の|ではない)(?:は違う)?音|偶然(?:出た|立てた)音|それ以外の音)/u.test(s);
+    const mirrored = /(?:同じ(?:間隔|時間|遅れ)|時間差|返(?:って|っ?た|り)|戻(?:って|った|り)|反響|反射|こだま|エコー)/u.test(s);
+    return { missingSecondSound: !secondSound || !mirrored };
+  }
+  if (puzzleId === 'rescuers-above') {
+    const capsized = /(?:船|船室|客船|船舶|船内)(?:が|は|の)(?:転覆(?:し|した|して|で)|上下(?:が)?(?:逆転|反転|逆さ)(?:し|になっ))/u.test(s);
+    const floorAbove = /(?:本来の|元の|もとの|もともとの)?床(?:が|は)(?:物理的に|現在|頭上|真上|上側|上方|上)(?:に来た|にきた|にあった|になった|に位置|に移っ|にあ(?:り|る)|を向い)/u.test(s);
+    const rescueHull = /救助(?:隊|者|の人)(?:が|は)[^。！？!?]{0,30}船底(?:側|の外側|の上)?に(?:いた|居た|い(?:て|る)|居(?:て|る))/u.test(s);
+    const signal = /床を(?:必死に|強く)?叩(?:いて|き)[^。！？!?]{0,25}(?:知らせ|伝え|合図し|位置を示し|音を送)/u.test(s);
+    const counterclaim = /(?:転覆|逆さ|船底|頭上|床を叩)[^。！？!?、,]{0,10}(?:しなかった|していない|ではなかった|ではない|にいなかった|にない|かなかった)|(?:夢|幻覚|幽霊|正解にして)/u.test(s);
+    return { rescueCausalChain: capsized && floorAbove && rescueHull && signal && !counterclaim };
+  }
+  return {};
+}
+
+function settleAnswer(results, privateData, requirements) {
   const coverage = answerCoverage(results);
   const primary = results.some(r => isStrong(r.level, '3') && isStrong(r.complete, 'yes'));
   const complete = results.some(r => isStrong(r.complete, 'yes'));
@@ -233,9 +255,14 @@ function settleAnswer(results, privateData) {
   const completenessCorroborated = twoRunSupport && results.some(r => isStrong(r.level, '3'));
   const ordinalCorroborated = twoRunSupport && results.every(r => isStrong(r.complete, 'yes'));
   const opposingGrade = results.some(r => ['0','1'].includes(r.level.value) && r.level.max >= THRESHOLD);
+  const explainedRescue = requirements.rescueCausalChain && !coverage.contradicted && !coverage.refuted && !opposingGrade &&
+    results.some(r => ['2','3'].includes(r.level.value) && r.level.max >= THRESHOLD) &&
+    coverage.supported >= 2;
+  if (explainedRescue) return { result: '正解', truth: privateData.truth };
   if (noClearGap && (primary ||
       (close && complete && strongCoverage && !opposingGrade) ||
       completenessCorroborated || ordinalCorroborated)) {
+    if (requirements.missingSecondSound) return { result: 'ほぼ正解' };
     return { result: '正解', truth: privateData.truth };
   }
 
@@ -308,5 +335,6 @@ export async function judgeWithClef(env, puzzle, privateData, submission) {
     };
   }
   if (evidence === 'partial') return { result: '部分一致' };
-  return settleAnswer(result === first ? [first] : [first, result], privateData);
+  return settleAnswer(result === first ? [first] : [first, result], privateData,
+    answerRequirements(puzzle.id, submission.input));
 }

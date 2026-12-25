@@ -765,3 +765,28 @@ test('an overt open predicate or two interrogatives cannot be graded yes', async
    assert.equal(narrowEvidence(id,{mode:'question',input}),null,input);
  }
 });
+
+test('rescue causal chain does not need a separate statement of understanding', async () => {
+  const caseId='rescuers-above', data=answers.get(caseId);
+  const input='客船が転覆して船室が上下逆さになり、本来の床が頭上に来た。救助隊は水面に露出した船底側にいたため、男は床を叩いて位置を知らせた。';
+  let f=fixture(a(2,'no',0.89,0.9,['supported','supported','supported','missing']));
+  let res=await worker.fetch(post({id:caseId,mode:'answer',input}),f.env);
+  assert.deepEqual(await res.json(),{result:'正解',truth:data.truth});
+  f=fixture(a(2,'no',0.89,0.9,['supported','supported','contradicted','missing']));
+  res=await worker.fetch(post({id:caseId,mode:'answer',input}),f.env);
+  assert.notEqual((await res.json()).result,'正解');
+  f=fixture(a(2,'no',0.89,0.9,['supported','supported','supported','missing']));
+  res=await worker.fetch(post({id:caseId,mode:'answer',input:input.replace('床を叩いて位置を知らせた','床を叩かなかった')}),f.env);
+  assert.notEqual((await res.json()).result,'正解');
+});
+
+test('echo alone cannot disclose the solution without the second sound clue', async () => {
+  const caseId='last-reply', data=answers.get(caseId);
+  const incomplete='弟の合図だと思っていたのは兄自身が出した音の反響で、兄は自分の音に返事をしていた。';
+  const complete='兄が叩く音の反響だった。別の音まで同じ時間差で戻ったので気がついた。';
+  for (const [input,wanted] of [[incomplete,{result:'ほぼ正解'}],[complete,{result:'正解',truth:data.truth}]]) {
+    const f=fixture(a(3,'yes',0.95,0.95,['supported','supported','supported']));
+    const res=await worker.fetch(post({id:caseId,mode:'answer',input}),f.env);
+    assert.deepEqual(await res.json(),wanted);
+  }
+});
