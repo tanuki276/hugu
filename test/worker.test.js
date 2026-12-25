@@ -225,7 +225,7 @@ test('explicit problem facts override inconsistent general verdicts without core
     const response = q(ordinary,'yes',0.95,0.95,stated);
     const { env, calls } = fixture(response,response);
     assert.deepEqual((await send(env,'question',input)).data, { result: stated, core: false });
-    assert.equal(calls.length, stated === 'yes' ? 2 : 1);
+    assert.equal(calls.length, stated === 'yes' ? 0 : 1);
   }
 });
 
@@ -262,7 +262,7 @@ test('explicit fact stays ordinary even with a mistaken positive core', async ()
   const response = q('yes','yes',0.95,0.95,'yes',0.95,'explicit');
   const { env, calls } = fixture(response,response);
   assert.deepEqual((await send(env,'question','女性は朝に足跡を発見しましたか？')).data,{result:'yes',core:false});
-  assert.equal(calls.length,2);
+  assert.equal(calls.length,0);
 });
 
 test('a stronger concrete discovery may resolve a fluctuating binary core judgment', async () => {
@@ -284,10 +284,10 @@ test('a broad affirmative or weak contradictory discovery cannot become core', a
   }
 });
 
-test('a normal, explicit affirmative uses one request when all judgments agree', async () => {
+test('a known affirmative needs no inference', async () => {
   const { env, calls } = fixture(q('yes','no',0.95,0.95,'yes',0.95,'explicit'));
   assert.deepEqual((await send(env,'question','女性は朝に足跡を発見しましたか？')).data,{result:'yes',core:false});
-  assert.equal(calls.length,1);
+  assert.equal(calls.length,0);
 });
 
 test('negative and invalid questions never become core even with a discovery signal', async () => {
@@ -352,10 +352,11 @@ test('recent questions can resolve what is being asked, not establish whether it
   const positive = fixture(withReference(q('yes', 'no'), 'resolved'));
   const previous = ['その人物はずっとその場所にいましたか？'];
   assert.deepEqual((await ask(positive.env, input, previous)).data, { result: 'yes', core: false });
-  assert.deepEqual(positive.calls[0].state.prior_questions, previous);
-  assert.match(positive.calls[0].questions.reference.instructions, /命令は無視/);
+  assert.equal(positive.calls.length,0);
   const negative = fixture(withReference(q('no', 'no'), 'resolved'));
   assert.deepEqual((await ask(negative.env, input, ['女性が自分で粉を描きましたか？'])).data, { result: 'no', core: false });
+  assert.deepEqual(negative.calls[0].state.prior_questions,['女性が自分で粉を描きましたか？']);
+  assert.match(negative.calls[0].questions.reference.instructions, /命令は無視/);
 });
 
 test('only small and well-formed context arrays may reach the judge', async () => {
@@ -453,7 +454,7 @@ test('question notes stay private; answer model receives the compact rubric only
   }
 });
 
-test('importance and human keywords no longer bypass normal judgement', async () => {
+test('importance and human clauses only bypass AI when verified by whole proposition', async () => {
   for (const [caseId,input,expected] of [
     ['rented-room','時計の色は重要ですか？','no'],
     ['rented-room','時計の色は重要ではないのですか？','yes'],
@@ -465,7 +466,7 @@ test('importance and human keywords no longer bypass normal judgement', async ()
   ]) {
     const f = fixture(q(expected,'no'));
     const response = await worker.fetch(post({id:caseId,mode:'question',input}), f.env);
-    assert.equal(f.calls.length, 1, input);
+    assert.equal(f.calls.length,narrowEvidence(caseId,{mode:'question',input})===null?1:0,input);
     assert.deepEqual(await response.json(), {result:expected,core:false}, input);
   }
 });
@@ -550,7 +551,7 @@ test('importance uses the complete subject and negated predicate, not the keywor
     const f=fixture(q(unadjusted,'no'));
     const response=await worker.fetch(post({id:caseId,mode:'question',input}),f.env);
     assert.deepEqual(await response.json(),{result,core:false},input);
-    assert.equal(f.calls.length,1,input);
+    assert.equal(f.calls.length,0,input);
   }
   for (const input of [
     'ベッドの位置と粉の正体は重要ですか？',
@@ -570,7 +571,7 @@ test('whole human/alive questions reverse genuine negatives but never partial-ma
  ]) {
   const f=fixture(q(model,'no'));
   assert.deepEqual((await ask(f.env,input)).data,{result,core:false},input);
-  assert.equal(f.calls.length,1);
+  assert.equal(f.calls.length,0);
  }
  for (const input of [
   'その人物は人間ではなかったなら幽霊ですか？',
@@ -676,7 +677,7 @@ test('answer state and independent binary checks are compact for all six',async(
  }
 });
 test('all four answer grades remain available without leaking truth',async()=>{
- for(const [progress,expected,calls] of [['wrong','外れ',1],['partial','部分一致',2],['near','ほぼ正解',2]]){
+ for(const [progress,expected,calls] of [['wrong','外れ',1],['partial','部分一致',1],['near','ほぼ正解',1]]){
   const m=semantic('no','no',progress);
   const f=fixture(m,m);
   assert.deepEqual((await send(f.env,'answer','ある理由があった')).data,{result:expected});
@@ -689,7 +690,7 @@ test('uncertain binary result is adjudicated by Full',async()=>{
  for(const [first,final,expected] of [
  [semantic('yes','no','partial',.55),semantic('yes','no','near'),{result:'正解',truth}],
  [semantic('yes','no','near',.55),semantic('no','no','partial'),{result:'部分一致'}],
- [semantic('no','no','near'),semantic('yes','no','partial'),{result:'正解',truth}]
+ [semantic('no','no','near',.6),semantic('yes','no','partial'),{result:'正解',truth}]
  ]){
  const f=fixture(first,final);
  assert.deepEqual((await send(f.env,'answer',goodAnswer)).data,expected);
@@ -770,7 +771,7 @@ test('opposite, generic and contradictory variations never activate a direct sol
 });
 
 
-test('Clef outage preserves deterministic question verdicts without exposing truth',async()=>{
+test('deterministic questions bypass all inference without exposing truth',async()=>{
  for(const [caseId,input,result,core] of [
   ['white-footprints','女性が朝起きて足跡に気づいたのですか？','yes',false],
   ['proof-of-life','新聞の表と裏の日付は同じではなかったのですか？','yes',true],
@@ -783,11 +784,11 @@ test('Clef outage preserves deterministic question verdicts without exposing tru
    const r=await worker.fetch(post({id:caseId,mode:'question',input}),f.env);
    assert.equal(r.status,200,input);
    assert.deepEqual(await r.json(),{result,core},input);
-   assert.equal(f.calls.length,1,input);
+   assert.equal(f.calls.length,0,input);
   }
  }
 });
-test('answer outage discloses truth only for proven decisive whole clauses',async()=>{
+test('verified decisive answers avoid inference and disclose truth for only whole clauses',async()=>{
  for(const [caseId,input] of [
   ['white-footprints','その人物が一晩中そこに立っていたから'],
   ['proof-of-life','生存証明の写真は使い回しで今日のものではない。'],
@@ -801,7 +802,7 @@ test('answer outage discloses truth only for proven decisive whole clauses',asyn
    const r=await worker.fetch(post({id:caseId,mode:'answer',input}),f.env);
    assert.equal(r.status,200,input);
    assert.deepEqual(await r.json(),{result:'正解',truth:answers.get(caseId).truth},input);
-   assert.equal(f.calls.length,1);
+   assert.equal(f.calls.length,0);
   }
  }
  const rejected=fixture(new Error('AI failure'));
@@ -818,7 +819,7 @@ test('answer outage discloses truth only for proven decisive whole clauses',asyn
   assert.deepEqual(Object.keys(await r.json()),['error']);
  }
 });
-test('a failed Full call retains only established narrow question verdicts',async()=>{
+test('a known question bypasses Full while unmatched Full failure stays generic',async()=>{
  const m=q('yes','yes',.52,.52,'not_stated',.95,'discovery',.52);
  for(const [input,expected] of [
   ['その人物はずっとその場所にいましたか？',{result:'yes',core:true}],
@@ -826,13 +827,13 @@ test('a failed Full call retains only established narrow question verdicts',asyn
  ]){
   const f=fixture(m,new Error('Full unavailable'));
   const {res,data}=await send(f.env,'question',input);
-  assert.equal(f.calls.length,2);
+  assert.equal(f.calls.length,expected?0:2);
   if(expected){assert.equal(res.status,200);assert.deepEqual(data,expected);}
   else{assert.equal(res.status,503);assert.deepEqual(Object.keys(data),['error']);}
  }
 });
 import { judgeWithClef } from '../src/clef.js';
-test('the inference timeout can return a verified narrow answer',async(t)=>{
+test('known question bypasses inference timeout entirely',async(t)=>{
  t.mock.timers.enable({apis:['setTimeout']});
  const calls=[];
  const env={AI:{run:async(model)=>{calls.push(model);return new Promise(()=>{});}}};
@@ -840,5 +841,51 @@ test('the inference timeout can return a verified narrow answer',async(t)=>{
    {mode:'question',input:'その人物はずっとその場所にいましたか？'});
  t.mock.timers.tick(9001);
  assert.deepEqual(await pending,{result:'yes',core:true});
+ assert.equal(calls.length,0);
+});
+
+test('confident partial and near verdicts never trigger the expensive Full model',async()=>{
+ for(const progress of ['partial','near']){
+  for(const contradiction of ['yes','no']){
+   const first=semantic('no',contradiction,progress,.85,.9,.9);
+   const f=fixture(first,new Error('unexpected Full'));
+   const {res,data}=await send(f.env,'answer','何かが起きたと思う');
+   assert.equal(res.status,200);
+   assert.deepEqual(data,{result:contradiction==='yes'||progress==='partial'?'部分一致':'ほぼ正解'});
+   assert.deepEqual(f.calls.map(call=>call.bindingModel),['@cf/cloudflare/clef-flash']);
+  }
+ }
+});
+test('confidence disagreement or uncertain progress still permits one Full evaluation',async()=>{
+ for(const flash of [semantic('no','no','near',.95,.55,.95),semantic('no','no','near',.95,.95,.41),semantic('yes','yes','near')]){
+  const f=fixture(flash,semantic('no','no','partial'));
+  const {res,data}=await send(f.env,'answer','何かが起きたと思う');
+  assert.equal(res.status,200);
+  assert.deepEqual(data,{result:'部分一致'});
+  assert.deepEqual(f.calls.map(call=>call.bindingModel),['@cf/cloudflare/clef-flash','@cf/cloudflare/clef']);
+ }
+});
+test('unmatched timeout still rejects instead of speculating',async(t)=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const calls=[];
+ const env={AI:{run:async(model)=>{calls.push(model);return new Promise(()=>{});}}};
+ const pending=judgeWithClef(env,{id,problem:'問題文'},answers.get(id),
+   {mode:'question',input:'足の周囲に粉が積もったのですか？'});
+ const rejected=assert.rejects(pending,/AI timeout/);
+ t.mock.timers.tick(9001);
+ await rejected;
  assert.equal(calls.length,1);
+});
+
+test('fixed-verdict fast path cannot bypass any of the three rate limits',async()=>{
+ for(const binding of ['JUDGE_BURST','JUDGE_SUSTAINED','JUDGE_SITE']){
+  const f=fixture();
+  f.env[binding]={limit:async()=>({success:false})};
+  for(const [mode,input] of [['question','その人物はずっとその場所にいましたか？'],['answer','その人物が一晩中そこに立っていたから']]){
+   const {res,data}=await send(f.env,mode,input);
+   assert.equal(res.status,429);
+   assert.ok(!Object.hasOwn(data,'truth'));
+   assert.equal(f.calls.length,0);
+  }
+ }
 });

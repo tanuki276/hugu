@@ -172,11 +172,11 @@ function needsFallback(result, mode, puzzleId) {
       result.decision.max < THRESHOLD || doubtfulCore ||
       (result.stated.value !== 'not_stated' && result.stated.max < THRESHOLD);
   }
-  // A partially correct guess is a borderline judgement: seek one second
-  // opinion. Clearly correct or clearly off-topic answers need only Flash.
+  // A clear partial or near answer is already a useful grade. Full is only
+  // needed for uncertainty or incompatible solved/contradiction signals.
   return result.solved.max < THRESHOLD || result.contradiction.max < THRESHOLD ||
     (result.solved.value === 'yes' && result.contradiction.value === 'yes') ||
-    (result.solved.value !== 'yes' && (result.progress.max < THRESHOLD || result.progress.value !== 'wrong'));
+    (result.solved.value !== 'yes' && result.progress.max < THRESHOLD);
 }
 
 
@@ -203,9 +203,8 @@ function settleAnswer(results, privateData) {
   throw new RequestError(422,messages.uncertain);
 }
 
-// A recognized whole proposition already has a fixed verdict. Keep Clef
-// first, but use that same verdict if inference is temporarily unavailable.
-// Partial answer evidence is not a sufficient verdict during an outage.
+// High-precision whole-proposition rules can supply a fixed verdict without
+// spending any Workers AI quota. Partial and unmatched cases still need AI.
 function fixedVerdict(mode,evidence,privateData) {
   if (mode === 'answer') {
     if (evidence === 'invalid-answer') return {result:'外れ'};
@@ -221,6 +220,9 @@ function fixedVerdict(mode,evidence,privateData) {
 
 export async function judgeWithClef(env, puzzle, privateData, submission) {
   if (!env.AI || typeof env.AI.run !== 'function') throw new RequestError(503, messages.unconfigured);
+  const evidence = narrowEvidence(puzzle.id, submission);
+  const fixed = fixedVerdict(submission.mode,evidence,privateData);
+  if (fixed) return fixed;
   const state = submission.mode === 'answer' ? {
     problem:puzzle.problem,solution_rubric:privateData.solution_rubric,player_input:submission.input
   } : {
@@ -231,21 +233,11 @@ export async function judgeWithClef(env, puzzle, privateData, submission) {
     player_input: submission.input,
     ...(submission.prior_questions ? { prior_questions: submission.prior_questions } : {})
   };
-  const evidence = narrowEvidence(puzzle.id, submission);
-  const fixed = fixedVerdict(submission.mode,evidence,privateData);
-  let first, result;
-  try {
-    first = await run(env, FLASH, state, submission.mode);
-    result = first;
-    if (submission.mode === 'answer' && fixed) return fixed;
-    if (needsFallback(result, submission.mode, puzzle.id)) result = await run(env, FULL, state, submission.mode);
-  } catch (err) {
-    if (fixed) return fixed;
-    throw err;
-  }
+  const first = await run(env, FLASH, state, submission.mode);
+  let result = first;
+  if (needsFallback(result, submission.mode, puzzle.id)) result = await run(env, FULL, state, submission.mode);
 
   if (submission.mode === 'question') {
-    if (fixed) return fixed;
     if (result.reference && !isStrong(result.reference, 'resolved')) return { result: 'unknown', core: false };
     if (result.stated.max >= THRESHOLD) {
       if (result.stated.value === 'invalid') return { result: 'unknown', core: false };
