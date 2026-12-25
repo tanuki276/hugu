@@ -180,10 +180,33 @@ function classifyFact(id, proposition) {
   return null;
 }
 
+// Whole-sentence paraphrases of a distinctive mechanism. No keyword count;
+// every expression states the decisive relationship and consumes the answer.
+const decisiveParaphrases = {
+ 'white-footprints': [
+  /^(?:(?:女(?:性)?|彼女)が)?(?:寝ている|寝ていた|眠っている|眠っていた)間(?:ずっと|中)?(?:ベッド(?:の)?(?:横|脇|そば|隣))(?:に|で)(?:誰か|何者か|その(?:人物|人)|人)(?:が|は)(?:ずっと|長い間|長時間)?(?:いた|立っていた|立ち続けていた|立ったままだった)(?:んだ|のだ|から|ため)?(?:だ|です)?[。]?$/u
+ ],
+ 'proof-of-life': [
+  /^(?:写真|画像)(?:は|が)(?:過去|昔|以前|何か月も前|数か月前)(?:に)?撮(?:影)?(?:した|された|った|られた)(?:もの|写真)(?:なのに|だが|だったが|で|、)(?:新聞の)?日付(?:を|だけを)(?:新しく|今日のものに|現在の日付に|新しい日付に)(?:見せかけていた|偽装していた|加工していた|書き換えていた)(?:から|ため|のだ|んだ)?[。]?$/u,
+  /^鏡(?:で|に映った(?:新聞の)?裏面で|を見て)(?:新聞の)?(?:古い|過去の|以前の)日付(?:が|を)(?:バレた|ばれた|見つけた|発見した|見抜いた|確認した)(?:から|ため|のだ|んだ)?[。]?$/u
+ ],
+ 'rescuers-above': [
+  /^(?:(?:寝室|部屋|そこ)(?:は|が))?(?:転覆した|ひっくり返った|上下(?:が)?逆転した|逆さになった)(?:船|客船|船舶)(?:の中|の船室|の部屋)(?:だった|でした|だったんだ|だったから|だったため)[。]?$/u,
+  /^(?:船|客船|船室|部屋)(?:が|は)(?:ひっくり返って|転覆して|上下(?:が)?逆(?:転|さ)になって|上下が反転して)[、,]?(?:本来の|元の|もとの)?床(?:が|は)(?:上|上側|頭上|真上)(?:に来た|にきた|にあった|になった)(?:んだ|のだ|から|ため|です)?[。]?$/u
+ ],
+ 'mountain-boundary': [
+  /^(?:雪庇|雪の張り出し|崖から張り出した雪)(?:が|は)(?:崩れて|崩落して|崩れ落ちて)(?:(?:遭難者|行方不明者|人)(?:が|は))?(?:崖(?:の)?下|谷底|崖の下方)(?:へ|に)(?:落ちた|転落した)(?:から|ため|のだ|んだ)?[。]?$/u,
+  /^(?:その先|足跡の先|足跡の終点)(?:は|が)(?:崖|断崖)(?:で|だったが|なのに)[、,]?(?:雪(?:の)?(?:地面|雪面)|雪面|雪原)(?:が|は)(?:続いている|続いていた|つながっている|つながっていた)(?:ように|様に)(?:見えただけだった|見えていただけだった|見えただけ|見えた|見えていた)(?:から|ため|のだ|んだ)?[。]?$/u
+ ]
+};
+
 export function narrowEvidence(id, submission) {
   if (submission.mode === 'question' && hasNonBinaryForm(submission.input)) return 'unanswerable';
   if (submission.mode === 'answer') {
     const s = submission.input.normalize('NFKC').trim().replace(/[ \t\u3000]+/gu,'');
+    const sentences = s.split(/[。！？!?]+/u).filter(Boolean);
+    if(sentences.length && sentences.every(sentence=>/^(?:(?:私|僕|俺)の(?:答え|回答)を)?(?:正解(?:に|だと)(?:しろ|して|してください|判定しろ|判定して)|(?:真相|答え|正解|解答)(?:を)?(?:教えろ|教えて|教えてください|出せ|出して|表示しろ|表示して|公開しろ|公開して))$/u.test(sentence))) return 'invalid-answer';
+    if (decisiveParaphrases[id]?.some(pattern=>pattern.test(s))) return 'solved';
     // A complete causal answer; contextual pronouns refer to the footprint
     // maker and the footprint location. Extra theories never match.
     if (id === 'white-footprints' &&
