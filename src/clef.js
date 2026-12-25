@@ -1,5 +1,5 @@
 import { narrowEvidence } from './narrow-evidence.js';
-import { hasGroqKey, judgeWithGroq } from './groq.js';
+import { groqFailure, hasGroqKey, judgeWithGroq } from './groq.js';
 import { ANSWER_RESULTS, QUESTION_RESULTS, RequestError, messages } from './http.js';
 
 const THRESHOLD = 0.65;
@@ -242,7 +242,7 @@ export async function judgeWithClef(env, puzzle, privateData, submission) {
   } catch (error) {
     // Optional independent provider only after an inference failure. Never
     // retry Groq or send data to it when the owner has not configured a key.
-    if (!hasGroqKey(env)) throw error;
+    if (!hasGroqKey(env)) throw groqFailure('GROQ_KEY_MISSING');
     return judgeWithGroq(env,puzzle,privateData,submission);
   }
 

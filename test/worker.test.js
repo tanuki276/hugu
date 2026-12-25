@@ -871,7 +871,7 @@ test('unmatched timeout still rejects instead of speculating',async(t)=>{
  const env={AI:{run:async(model)=>{calls.push(model);return new Promise(()=>{});}}};
  const pending=judgeWithClef(env,{id,problem:'問題文'},answers.get(id),
    {mode:'question',input:'足の周囲に粉が積もったのですか？'});
- const rejected=assert.rejects(pending,/AI timeout/);
+ const rejected=assert.rejects(pending,error=>error.status===503&&error.headers['x-hugu-error']==='GROQ_KEY_MISSING');
  t.mock.timers.tick(9001);
  await rejected;
  assert.equal(calls.length,1);
@@ -1015,8 +1015,37 @@ test('Groq inference timeout aborts the single outbound request',async(t)=>{
  let calls=0,signal;
  t.mock.method(globalThis,'fetch',async(url,options)=>{calls++;signal=options.signal;return new Promise(()=>{});});
  const pending=judgeWithGroq({GROQ_API_KEY:'fake-key'},{id,problem:'問題文'},answers.get(id),{mode:'question',input:'粉の周囲についての質問'});
- const rejected=assert.rejects(pending,/AI timeout/);
+ const rejected=assert.rejects(pending,/タイムアウト/);
  t.mock.timers.tick(11001);
  await rejected;
  assert.equal(calls,1);assert.equal(signal.aborted,true);
+});
+
+test('Groq diagnostics classify only safe fixed categories after Clef fails',async(t)=>{
+ const marker='PRIVATE_PROVIDER_RESPONSE_NOT_FOR_CLIENT';
+ const variants=[
+ [new Response(marker,{status:401}),'GROQ_AUTH'],
+ [new Response(marker,{status:403}),'GROQ_AUTH'],
+ [new Response(marker,{status:400}),'GROQ_REQUEST'],
+ [new Response(marker,{status:422}),'GROQ_REQUEST'],
+ [new Response(marker,{status:503}),'GROQ_UPSTREAM'],
+ [new Error(marker),'GROQ_NETWORK'],
+ [new Response(marker,{status:200}),'GROQ_OUTPUT'],
+ [fakeGroq({result:'yes',core:'invalid'}),'GROQ_OUTPUT']
+ ];
+ let count=0;
+ t.mock.method(globalThis,'fetch',async()=>{const response=variants[count++][0];if(response instanceof Error)throw response;return response;});
+ for(const [,code] of variants){
+  const f=fixture(new Error(marker));f.env.GROQ_API_KEY='PRIVATE_TEST_KEY';
+  const {res,data}=await send(f.env);
+  assert.equal(res.status,503);
+  assert.equal(res.headers.get('x-hugu-error'),code);
+  assert.deepEqual(Object.keys(data),['error']);
+  assert.ok(!data.error.includes(marker)&&!data.error.includes('PRIVATE_TEST_KEY'));
+ }
+ assert.equal(count,variants.length);
+ const f=fixture(new Error(marker));
+ const {res,data}=await send(f.env);
+ assert.equal(res.status,503);assert.equal(res.headers.get('x-hugu-error'),'GROQ_KEY_MISSING');
+ assert.ok(!data.error.includes(marker));assert.equal(count,variants.length);
 });
