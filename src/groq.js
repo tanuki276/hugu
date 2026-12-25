@@ -98,7 +98,8 @@ export async function judgeWithGroq(env,puzzle,privateData,submission) {
           response=await fetch(ENDPOINT,{
           method:'POST',
           headers:{'Authorization':'Bearer '+env.GROQ_API_KEY.trim(),'Content-Type':'application/json'},
-          redirect:'error',signal:controller.signal,
+          // Manual redirect mode also works on the Worker's older compatibility date.
+          redirect:'manual',signal:controller.signal,
           body:JSON.stringify({
             model:MODEL,reasoning_effort:'low',include_reasoning:false,max_completion_tokens:768,
             temperature:0.1,response_format:responseSchema(submission.mode),

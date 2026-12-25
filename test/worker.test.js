@@ -927,7 +927,7 @@ test('Groq receives only server canon and isolated submitted text after Clef fai
  assert.equal(calls.length,1);
  const {url,options}=calls[0],body=JSON.parse(options.body);
  assert.equal(url,'https://api.groq.com/openai/v1/chat/completions');
- assert.equal(options.headers.Authorization,'Bearer '+key);assert.equal(options.redirect,'error');
+ assert.equal(options.headers.Authorization,'Bearer '+key);assert.equal(options.redirect,'manual');
  assert.equal(body.model,'openai/gpt-oss-120b');assert.equal(body.reasoning_effort,'low');
  assert.equal(body.response_format.json_schema.strict,true);
  assert.equal(body.response_format.json_schema.schema.additionalProperties,false);
@@ -1048,4 +1048,17 @@ test('Groq diagnostics classify only safe fixed categories after Clef fails',asy
  const {res,data}=await send(f.env);
  assert.equal(res.status,503);assert.equal(res.headers.get('x-hugu-error'),'GROQ_KEY_MISSING');
  assert.ok(!data.error.includes(marker));assert.equal(count,variants.length);
+});
+
+test('Groq redirect response is not followed and never retried',async(t)=>{
+ let count=0;
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  count++;assert.equal(options.redirect,'manual');
+  assert.equal(url,'https://api.groq.com/openai/v1/chat/completions');
+  return new Response(null,{status:302,headers:{Location:'https://untrusted.example/redirect'}});
+ });
+ const f=fixture(new Error('Clef failure'));f.env.GROQ_API_KEY='fake-key';
+ const {res,data}=await send(f.env);
+ assert.equal(res.status,503);assert.equal(res.headers.get('x-hugu-error'),'GROQ_UPSTREAM');
+ assert.deepEqual(Object.keys(data),['error']);assert.equal(count,1);
 });
