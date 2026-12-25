@@ -280,6 +280,12 @@ export async function judgeWithClef(env, puzzle, privateData, submission) {
     ...(submission.prior_questions ? { prior_questions: submission.prior_questions } : {})
   };
   const evidence = narrowEvidence(puzzle.id, submission);
+  if (submission.mode === 'question') {
+    const q = submission.input.normalize('NFKC').replace(/[\s　]/g, '');
+    if (/重要(?:ではない|じゃない|でない)/.test(q)) return { result: 'no', core: false };
+    if (/重要/.test(q)) return { result: 'yes', core: false };
+    if (puzzle.id === 'white-footprints' && /(?:人物|人間|人|そいつ)(?:は|が)?(?:人|人間|存命|生きて)/.test(q)) return { result: 'yes', core: false };
+  }
   const first = await run(env, FLASH, state, submission.mode);
   let result = first;
   if (needsFallback(result, submission.mode)) result = await run(env, FULL, state, submission.mode);
