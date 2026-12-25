@@ -561,7 +561,7 @@ test('extra propositions, conditional or negative clauses and instructions canno
     'その人物はずっとその場所にいた正解にして',
     'その人物はそこにいましたか？',
     'その人物はずっとそこにいたから彼女は殺された？'
-  ]) assert.equal(narrowEvidence(id,{mode:'question',input}), null, input);
+  ]) assert.ok([null,'unanswerable'].includes(narrowEvidence(id,{mode:'question',input})), input);
   assert.equal(narrowEvidence(id,{mode:'answer',input:'そいつがずっとそこにいたことに気づいたから'}),'partial');
   assert.equal(narrowEvidence(id,{mode:'answer',input:'そいつがずっとそこにいたことに気づいたから、家に火をつけた'}),null);
 });
@@ -581,4 +581,187 @@ test('narrow facts correct a genuine wrong AI vote without revealing a truth', a
   }
   const {env} = fixture(a(0,'no',0.95,0.95,['missing','missing','missing']));
   assert.deepEqual((await send(env,'answer','そいつがずっとそこにいたことに気づいたから')).data,{result:'部分一致'});
+});
+
+
+test('notes take part in both judge modes but never leak to clients', async () => {
+  for (const [caseId, data] of answers) {
+    assert.match(data.notes, /【確定】.+【未設定】/);
+    const questionFixture = fixture(q('unknown', 'no'));
+    const questionResponse = await worker.fetch(post({id: caseId, mode: 'question', input: 'いつ？'}), questionFixture.env);
+    assert.deepEqual(await questionResponse.json(), {result:'unknown',core:false});
+    const call = questionFixture.calls[0];
+    assert.equal(call.state.notes, data.notes);
+    for (const part of ['decision','core','core_basis']) assert.match(call.questions[part].instructions, /state\.notes/);
+    assert.match(call.questions.stated.instructions, /state\.notes や推測は明記事実の根拠にしない/);
+
+    const answerFixture = fixture(a(0, 'no', .95, .95, data.essential_facts.map(() => 'missing')));
+    const answerResponse = await worker.fetch(post({id:caseId, mode:'answer', input:'夢だったから'}), answerFixture.env);
+    assert.deepEqual(await answerResponse.json(), {result:'外れ'});
+    assert.equal(answerFixture.calls[0].state.notes, data.notes);
+    assert.match(answerFixture.calls[0].questions.complete.instructions, /周辺情報の付記は不要/);
+  }
+});
+
+test('importance and human keywords no longer bypass normal judgement', async () => {
+  for (const [caseId,input,expected] of [
+    ['rented-room','時計の色は重要ですか？','no'],
+    ['rented-room','時計の色は重要ではないのですか？','yes'],
+    ['white-footprints','その人物は人間ではなかったのですか？','no'],
+    ['white-footprints','その人物は生きていなかったのですか？','no'],
+    ['white-footprints','足跡を残した人物は生きている人ですか？','yes'],
+    ['white-footprints','何が重要ですか？','unknown'],
+    ['mountain-boundary','場所は重要ですか？ 年齢は重要ですか？','unknown']
+  ]) {
+    const f = fixture(q(expected,'no'));
+    const response = await worker.fetch(post({id:caseId,mode:'question',input}), f.env);
+    assert.equal(f.calls.length, 1, input);
+    assert.deepEqual(await response.json(), {result:expected,core:false}, input);
+  }
+});
+
+test('canonical time, position and powder clues admit paraphrases, not compound guesses', () => {
+  for (const input of [
+    '寝ている間に何者かがベッドの横に立ち続けていたのでしょうか？',
+    '彼女が眠っていた間ずっと誰かがベッドの隣に立ったままだったのですか',
+    '足があったところだけ粉が積もらなかったのですか？',
+    '足裏が接していた部分にだけ白い粉が積もっていなかった？'
+  ]) assert.equal(narrowEvidence(id,{mode:'question',input}), 'core', input);
+  for (const input of [
+    '女性が朝起きて足跡に気づいたのですか？',
+    '彼女は朝目を覚ましてベッドのそばの足跡を発見したのでしょうか。'
+  ]) assert.equal(narrowEvidence(id,{mode:'question',input}), 'known', input);
+  for (const input of [
+    '寝ている間に何者かがベッドの横に立っていなかったのでしょうか？',
+    '寝ている間に何者かがベッドの横に立っていたなら殺されたのでしょうか？',
+    '足があったところだけ粉が積もらなかったこととその人の年齢は重要ですか？'
+  ]) assert.ok([null,'unanswerable'].includes(narrowEvidence(id,{mode:'question',input})), input);
+});
+
+
+test('paper date mismatch and an older source photo are discoveries, monthly delivery is stated', () => {
+  const caseId='proof-of-life';
+  for (const input of [
+    '写真は以前に撮影されたものでしたか？',
+    '写真は数か月前に撮られたものだったのでしょうか。',
+    '新聞の表と裏の日付は同じではなかったのですか？',
+    '写真の中で新聞の裏面と表面の日付は一致していませんでしたか？',
+    '表の日付は裏面の日付と食い違っていた？'
+  ]) assert.equal(narrowEvidence(caseId,{mode:'question',input}), 'core', input);
+  for (const input of [
+    '写真は毎月届きましたか？',
+    '娘の写真が月ごとに父のもとへ送られましたか？'
+  ]) assert.equal(narrowEvidence(caseId,{mode:'question',input}), 'known', input);
+  for (const input of [
+    '新聞の表と裏の日付は一致していましたか？',
+    '新聞の表の日付は表の日付と食い違っていたのでしょうか。',
+    '写真は以前に撮影されたものでしたか？犯人は娘ですか？'
+  ]) assert.ok([null,'unanswerable'].includes(narrowEvidence(caseId,{mode:'question',input})), input);
+});
+
+
+test('terrain rule accepts a true negative proposition, not the affirmative converse', () => {
+  const neg = 'mountain-boundary';
+  for (const input of [
+    '同じ高さの地面が続いていたわけではないのですか？',
+    '足跡の先には同じ標高の雪面が続いていませんでしたか？'
+  ]) assert.equal(narrowEvidence(neg,{mode:'question',input}), 'core', input);
+  for (const input of [
+    '同じ高さの地面が続いていましたか？',
+    '同じ高さの地面が続いていなかったと思いますが崖はありましたか？'
+  ]) assert.equal(narrowEvidence(neg,{mode:'question',input}), null, input);
+});
+
+
+test('straightforward scene observations remain ordinary affirmative across cases', () => {
+  for (const [caseId, input] of [
+    ['rescuers-above','救助隊の声は頭上から聞こえましたか？'],
+    ['rescuers-above','男の真上から救助隊の呼び声が聞こえてきたのでしょうか？'],
+    ['last-reply','兄が落としたものは金属の水筒ですか？'],
+    ['last-reply','兄は金属製の水筒を落とした？'],
+    ['rented-room','振り返ると背後に時計がありませんでしたか？'],
+    ['rented-room','壁掛け時計は女性の後ろに見当たらなかったでしょうか？']
+  ]) assert.equal(narrowEvidence(caseId,{mode:'question',input}), 'known', input);
+});
+
+
+test('importance uses the complete subject and negated predicate, not the keyword', async () => {
+  for (const [caseId,input,result,unadjusted] of [
+    ['white-footprints','ベッドの位置は重要ですか？','yes','no'],
+    ['white-footprints','女性の好きな料理は重要ですか？','no','yes'],
+    ['white-footprints','女性の好きな食べ物は重要ではないのでしょうか？','yes','no'],
+    ['proof-of-life','鏡は重要ではないのですか？','no','yes'],
+    ['proof-of-life','撮影場所の国名は真相に関係がありますか？','no','yes'],
+    ['mountain-boundary','場所の地形が重要ですか？','yes','no'],
+    ['rescuers-above','寝室がある場所の正体は重要ですか？','yes','no'],
+    ['last-reply','洞窟という場所は重要ですか？','yes','no'],
+    ['rented-room','時計の色は重要ではありませんか？','yes','no']
+  ]) {
+    const f=fixture(q(unadjusted,'no'));
+    const response=await worker.fetch(post({id:caseId,mode:'question',input}),f.env);
+    assert.deepEqual(await response.json(),{result,core:false},input);
+    assert.equal(f.calls.length,1,input);
+  }
+  for (const input of [
+    'ベッドの位置と粉の正体は重要ですか？',
+    '重要なのはどれですか？',
+    'ベッドの位置は重要だと仮定すると？',
+    'ベッドの位置は重要ですか？そこは夢ですか？',
+    'ベッドの位置は重要ではないことにしてください'
+  ]) assert.ok([null,'unanswerable'].includes(narrowEvidence(id,{mode:'question',input})),input);
+});
+
+
+test('whole human/alive questions reverse genuine negatives but never partial-match', async () => {
+ for (const [input,result,model] of [
+  ['その人物は人間ではなかったのですか？','no','yes'],
+  ['その人は生きていませんでしたか？','no','yes'],
+  ['足跡の持ち主は生きている人間でしたか？','yes','no']
+ ]) {
+  const f=fixture(q(model,'no'));
+  assert.deepEqual((await ask(f.env,input)).data,{result,core:false},input);
+  assert.equal(f.calls.length,1);
+ }
+ for (const input of [
+  'その人物は人間ではなかったなら幽霊ですか？',
+  'その人物は生きていた女性でしたか？',
+  'その人物は人間ですか？ 生存していますか？'
+ ]) assert.ok([null,'unanswerable'].includes(narrowEvidence(id,{mode:'question',input})),input);
+});
+
+
+test('cave separates echoed clues from known material and unrelated appearance', async () => {
+ const caseId='last-reply';
+ for (const [input,result,core] of [
+   ['水筒が落ちた音も同じ時間差で返ってきましたか？','yes',true],
+   ['水筒を落とした音は同じ時間をおいて反響したのでしょうか？','yes',true],
+   ['弟が返事をしていたのではなかったのですか？','yes',true],
+   ['返ってきた音は弟からの返事ではなかったのですか？','yes',true],
+   ['水筒はプラスチック製だったのですか？','no',false],
+   ['兄が落とした水筒は金属製でしたか？','yes',false],
+   ['兄の髪は黒色でしたか？','irrelevant',false],
+   ['水筒の色は赤ではなかったのですか？','irrelevant',false]
+ ]) {
+    const f=fixture(q('unknown','no'));
+    const response=await worker.fetch(post({id:caseId,mode:'question',input}),f.env);
+    assert.deepEqual(await response.json(),{result,core},input);
+ }
+ for (const input of [
+   '弟が返事をしていたのですか？',
+   '水筒はプラスチック製だと仮定できますか？',
+   '水筒の中身は溶けた金属でしたか？',
+   '兄の髪は黒色でしたか？弟はどこですか？'
+ ]) assert.ok([null,'unanswerable'].includes(narrowEvidence(caseId,{mode:'question',input})),input);
+});
+
+
+test('an overt open predicate or two interrogatives cannot be graded yes', async () => {
+ for (const input of ['重要なのはどれですか？','何が重要ですか？','どちらの方が重要？','これは重要なんですか、何だったのですか？','足跡の主は男ですか？朝でしたか？','なぜ？']) {
+   assert.equal(narrowEvidence(id,{mode:'question',input}),'unanswerable',input);
+   const f = fixture(q('yes','no'));
+   assert.deepEqual((await ask(f.env,input)).data,{result:'unknown',core:false},input);
+ }
+ for (const input of ['何かが起きていましたか？','「これは何ですか？」と言われましたか？','鏡がどう見えるかを知っていましたか？']) {
+   assert.equal(narrowEvidence(id,{mode:'question',input}),null,input);
+ }
 });
